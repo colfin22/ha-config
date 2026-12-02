@@ -322,7 +322,7 @@ class HomeV2Card extends HTMLElement {
     const wrap = this._root && this._root.querySelector(".hv2"); if (!wrap) return 0;
     const nav = document.querySelector("oaks-nav"), nb = nav && getComputedStyle(nav).display !== "none" ? nav.getBoundingClientRect() : null;
     const navH = nb && nb.height && nb.bottom > 0 ? Math.round(nb.bottom) : 0;
-    const NAVH_FIXED = navH ? (window.innerWidth <= 870 ? 46 : 76) : 0;   // his 26-11 "it's something to do with the banner": text no longer follows the banner's (settling) height
+    const NAVH_FIXED = navH ? (window.innerWidth <= 870 ? 46 + (+nav.dataset.wxh || 0) : 76) : 0;   // + oaks-nav's phone weather-warning strip (his to-do 02-12 "move the home page down")   // his 26-11 "it's something to do with the banner": text no longer follows the banner's (settling) height
     wrap.style.setProperty("--navh", navH && window.innerWidth <= 870 ? `calc(${NAVH_FIXED}px + var(--safe-area-inset-top, 0px))` : NAVH_FIXED + "px");   // his 28-11: the Companion app draws under the status bar → room for it on the phone
     // his 26-11 "the text jumps up and down": a negative margin moved the card itself, so each re-measure gave a new pull (feedback loop).
     // A transform does not move the card's layout box → the measurement below is stable.
@@ -336,7 +336,7 @@ class HomeV2Card extends HTMLElement {
     const navH = this._fit();
     const host = this._root && this._root.getElementById("h3dhost"); if (!host) return; const v = this._root.querySelector(".views");
     if (!this._phone()) { host.style.top = host.style.height = ""; if (this._el) { this._el.style.transform = ""; this._el.style.height = "100%"; } if (v) v.style.top = ""; return; }
-    const sw = this._root.querySelector(".sw5"), top = sw.getBoundingClientRect().top, y = 64 + (navH ? 46 : 0), H = sw.getBoundingClientRect().height;
+    const sw = this._root.querySelector(".sw5"), top = sw.getBoundingClientRect().top, y = 64 + (navH ? 46 + (+(document.querySelector("oaks-nav") || {dataset: {}}).dataset.wxh || 0) : 0), H = sw.getBoundingClientRect().height;
     const fb = document.querySelector("oaks-fbar"), fbTop = fb && fb.getBoundingClientRect().height ? fb.getBoundingClientRect().top : top + H - 96;
     const ih = Math.max(200, fbTop - 48 - top - y), blk = this._root.querySelector(".lsheet"); if (blk) blk.style.bottom = Math.max(20, top + H - fbTop + 12) + "px";
     host.style.top = y + "px"; host.style.height = Math.max(200, H - y) + "px";
