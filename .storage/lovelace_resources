@@ -56,17 +56,17 @@
       },
       {
         "id": "a5b00f99a4064df1a0f8882e75cb1569",
-        "url": "/local/room-card.js?v=10",
+        "url": "/local/room-card.js?v=11",
         "type": "module"
       },
       {
         "id": "f3395ba2401a4413b6d39abef92d4b8a",
-        "url": "/local/solar-card.js?v=5",
+        "url": "/local/solar-card.js?v=6",
         "type": "module"
       },
       {
         "id": "83a9ba261e054cd1a580cd4288a73f70",
-        "url": "/local/climate-card.js?v=15",
+        "url": "/local/climate-card.js?v=18",
         "type": "module"
       },
       {
@@ -91,22 +91,22 @@
       },
       {
         "id": "9c1b2399e99c4030ba700ce80be44e4a",
-        "url": "/local/weather-card.js?v=4",
+        "url": "/local/weather-card.js?v=6",
         "type": "module"
       },
       {
         "id": "8b3cd6ee846d40f7aacf38098d6adcf8",
-        "url": "/local/live-house-card.js?v=49",
+        "url": "/local/live-house-card.js?v=55",
         "type": "module"
       },
       {
         "id": "8941520a517f4038b6cdf6be8abad2d9",
-        "url": "/flightradar24/flightradar24-card.js?v=v2.6.0",
+        "url": "/flightradar24/flightradar24-card.js?v=v2.7.0",
         "type": "module"
       },
       {
         "id": "eb03bfe0b42b4ad58c50c20b1632d330",
-        "url": "/flightradar24/flightradar24-tracking-card.js?v=v2.6.0",
+        "url": "/flightradar24/flightradar24-tracking-card.js?v=v2.7.0",
         "type": "module"
       },
       {
@@ -126,12 +126,17 @@
       },
       {
         "id": "373dc8790f2444afab9e5983582ab8ec",
-        "url": "/local/oaks-nav.js?v=48",
+        "url": "/local/oaks-nav.js?v=57",
         "type": "module"
       },
       {
         "id": "c3e49b3983714aa180b09558cd5f4bf2",
-        "url": "/local/home-v2-card.js?v=43",
+        "url": "/local/home-v2-card.js?v=62",
+        "type": "module"
+      },
+      {
+        "id": "cd30d55c9b074ee8bb1ce8327f97c45f",
+        "url": "/local/community/calendar-card-pro/calendar-card-pro.js?v=939311749-v6.1.1",
         "type": "module"
       }
     ]

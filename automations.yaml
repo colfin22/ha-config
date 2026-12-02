@@ -102,45 +102,6 @@
               importance: high
             house_time: true
   mode: single
-- id: '1767011232807'
-  alias: Brother Printer Auto Power Cycle
-  description: Checks every 15 minutes (07:00–21:00) if the Brother printer is offline.
-    If so, power-cycles the socket with a 10s delay to reboot it.
-  triggers:
-  - minutes: '15'
-    platform: time_pattern
-  conditions:
-  - condition: time
-    after: 07:00:00
-    before: '21:00:00'
-    weekday:
-    - mon
-    - tue
-    - wed
-    - thu
-    - fri
-    - sat
-    - sun
-  actions:
-  - choose:
-    - conditions:
-      - condition: state
-        entity_id: binary_sensor.brother_printer
-        state: 'on'
-      sequence: []
-    - conditions:
-      - condition: state
-        entity_id: binary_sensor.brother_printer
-        state: 'off'
-      sequence:
-      - target:
-          entity_id: switch.brother_printer_socket
-        action: switch.turn_off
-      - delay: 00:00:10
-      - target:
-          entity_id: switch.brother_printer_socket
-        action: switch.turn_on
-  mode: single
 - id: '1769600924498'
   alias: Dishwasher Notifications & Actions
   description: Monitors dishwasher power to detect cycle start/end. Notifies Colm
@@ -686,7 +647,7 @@
   mode: single
 - id: '1778228718912'
   alias: Energy - Snapshot Daily Totals
-  description: 'At 23:58 each night, saves today''s energy sensor values to helpers
+  description: 'At 23:50 each night (moved from 23:58 on 02-12-2026: the inverter resets its today counters ~2 min early), saves today''s energy sensor values to helpers
     so they can be read the next morning. Cost calc rebuilt 29-09-2026 (Colm): all
     figures VAT-inclusive. Import cost = input_number.import_cost_today (built up
     by the 4 Electricity Rate automations as each band ends, using input_number.electricity_rate)
@@ -695,7 +656,7 @@
     is then reset to 0. Export valued at 0.195/kWh.'
   triggers:
   - platform: time
-    at: '23:58:00'
+    at: '23:50:00'
   actions:
   - target:
       entity_id: input_number.yesterday_solar_generated
@@ -1420,11 +1381,11 @@
   mode: parallel
   max: 3
 - id: '1778870199308'
-  alias: NFC - Night Scene
+  alias: NFC - Kitchen Night Scene
   description: Scans NFC tag to activate the Kitchen Night scene.
   triggers:
-  - platform: tag
-    tag_id: 393b5201-6ab5-4b7e-a195-4cd26aa89776
+  - tag_id: 393b5201-6ab5-4b7e-a195-4cd26aa89776
+    trigger: tag
   actions:
   - action: scene.turn_on
     target:
@@ -1677,7 +1638,7 @@
   alias: 'Immich: Refresh Pics for Display'
   triggers:
   - platform: time_pattern
-    minutes: /3
+    minutes: /1
   actions:
   - action: homeassistant.update_entity
     target:
@@ -3368,4 +3329,82 @@
   - action: input_boolean.turn_on
     target:
       entity_id: input_boolean.bins_seen_out
+  mode: single
+- id: '1795103829990'
+  alias: School Calendar - Change Notify
+  description: Receives messages from the school-calendar sync on LXC 119 (daily scrape
+    of the School Community College website calendar into the Nextcloud calendar 'School
+    Community College'). kind=changes -> Colm, Olivia and Cian via home_notify (quiet
+    hours apply). kind=error/info, or test=true -> Colm only. Webhook is local-only
+    POST.
+  triggers:
+  - trigger: webhook
+    webhook_id: school-calendar-c2ce82a13e7bf3dac3d17990
+    allowed_methods:
+    - POST
+    local_only: true
+  conditions: []
+  actions:
+  - variables:
+      kind: '{{ trigger.json.kind | default(''changes'') }}'
+      msg: '{{ trigger.json.message | default('''') }}'
+      is_test: '{{ trigger.json.test | default(false) | bool }}'
+  - choose:
+    - conditions:
+      - condition: template
+        value_template: '{{ kind == ''changes'' and not is_test }}'
+      sequence:
+      - event: home_notify
+        event_data:
+          group: people
+          people:
+          - person.colm_finn
+          - person.olivia_finn
+          - person.cian_finn
+          title: "\U0001F3EB School calendar changed"
+          message: '{{ msg }}'
+          data:
+            notification_icon: mdi:school
+            tag: school-calendar
+            group: school
+            channel: School
+    default:
+    - event: home_notify
+      event_data:
+        group: people
+        people:
+        - person.colm_finn
+        title: "{{ ('[TEST] ' if is_test else '') ~ ('\U0001F3EB School calendar changed'
+          if kind == 'changes' else '[Service] School calendar') }}"
+        message: '{{ msg }}'
+        data:
+          notification_icon: mdi:school
+          tag: school-calendar-{{ kind }}
+          group: school
+          channel: School
+  mode: queued
+- id: '1764277539000'
+  alias: NFC - Colm Bedroom Dimmed Scene
+  description: 'Bed NFC tag toggles Colm Bedroom: lights on -> off, lights off ->
+    Colm Bedroom Dimmed scene.'
+  triggers:
+  - trigger: tag
+    tag_id: 23ca223f-2c3c-44d5-a79f-eaf0f88d343f
+  - trigger: tag
+    tag_id: de6296aa-430e-4d2a-bc36-a071d3622c94
+  conditions: []
+  actions:
+  - choose:
+    - conditions:
+      - condition: state
+        entity_id: light.colm_bedroom
+        state: 'on'
+      sequence:
+      - action: light.turn_off
+        target:
+          entity_id: light.colm_bedroom
+    default:
+    - action: scene.turn_on
+      target:
+        entity_id: scene.colm_bedroom_dimmed
   mode: single
