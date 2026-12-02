@@ -10,7 +10,7 @@
  *   alarms:  [{entity, name, plan: house|shed (outline on the plan), modes:[disarmed, armed_away, armed_night], labels:{disarmed:'Disarmed', ...}}]
  *   sensors: [{entity, name, kind: door|win|mot, battery, tamper, alarm, modes:[armed_away, ...]}]
  */
-const SC_VERSION = "5";
+const SC_VERSION = "8";
 const SC_PLAN = `<svg viewBox="0 0 760 560" class="plan"><text class="fl" x="30" y="22">GROUND</text><text class="fl" x="330" y="22">FIRST</text><text class="fl" x="630" y="22">YARD</text><polygon class="room mot" data-m="binary_sensor.sitting_room_presence_occupancy" points="30.0,72.0 84.4,72.0 84.4,41.4 176.2,41.4 176.2,72.0 206.8,72.0 206.8,196.1 159.2,243.7 30.0,243.7"/>
 <text class="rl" x="118.4" y="142.6">Sitting Room</text>
 <polygon class="room mot" data-m="binary_sensor.hallway_motion_sensor_occupancy" points="206.8,72.0 274.8,72.0 274.8,243.7 221.8,243.7 201.4,264.1 201.4,281.1 30.0,281.1 30.0,243.7 159.2,243.7 206.8,196.1"/>
@@ -39,12 +39,12 @@ const SC_PLAN = `<svg viewBox="0 0 760 560" class="plan"><text class="fl" x="30"
 <line class="wi" x1="201.4" y1="264.1" x2="201.4" y2="320.9"/>
 <line class="wi" x1="201.4" y1="320.9" x2="274.8" y2="320.9"/>
 <line class="wi" x1="161.2" y1="475.9" x2="274.8" y2="475.9"/>
-<line class="wi" x1="201.4" y1="264.1" x2="223.2" y2="242.2"/><polygon class="room"  points="330.0,72.0 384.4,72.0 384.4,41.4 476.2,41.4 476.2,72.0 473.5,72.0 473.5,201.9 425.2,201.9 425.2,166.5 330.0,166.5"/>
+<line class="wi" x1="201.4" y1="264.1" x2="223.2" y2="242.2"/><polygon class="room"  points="330.0,72.0 384.4,72.0 384.4,41.4 476.2,41.4 476.2,72.0 473.5,72.0 473.5,176.4 448.0,201.9 425.2,201.9 425.2,166.5 330.0,166.5"/>
 <text class="rl" x="418.4" y="106.0">Colm</text>
 <polygon class="room"  points="330.0,166.5 425.2,166.5 425.2,201.9 330.0,201.9"/>
-<polygon class="room"  points="473.5,72.0 574.8,72.0 574.8,201.9 473.5,201.9"/>
+<polygon class="room"  points="473.5,72.0 574.8,72.0 574.8,201.9 499.0,201.9 473.5,176.4"/>
 <text class="rl" x="524.1" y="136.9">Aoife</text>
-<polygon class="room mot" data-m="binary_sensor.landing_motion_sensor_occupancy" points="330.0,201.9 499.0,201.9 499.0,316.8 460.2,316.8 460.2,243.7 359.2,243.7 359.2,276.0 330.0,276.0"/>
+<polygon class="room mot" data-m="binary_sensor.landing_motion_sensor_occupancy" points="330.0,201.9 448.0,201.9 473.5,176.4 499.0,201.9 499.0,316.8 460.2,316.8 460.2,243.7 359.2,243.7 359.2,276.0 330.0,276.0"/>
 <text class="rl" x="398.0" y="221.6">Landing</text>
 <polygon class="room"  points="499.0,201.9 574.8,201.9 574.8,274.6 499.0,274.6"/>
 <text class="rl" x="536.9" y="238.3">Bathroom</text>
@@ -64,15 +64,18 @@ const SC_PLAN = `<svg viewBox="0 0 760 560" class="plan"><text class="fl" x="30"
 <line class="we" x1="330.0" y1="412.0" x2="330.0" y2="72.0"/>
 <line class="wi" x1="331.2" y1="166.4" x2="425.1" y2="166.4"/>
 <line class="wi" x1="425.1" y1="164.8" x2="425.1" y2="202.2"/>
-<line class="wi" x1="330.0" y1="201.9" x2="574.8" y2="201.9"/>
-<line class="wi" x1="473.5" y1="72.6" x2="473.5" y2="202.5"/>
+<line class="wi" x1="330.0" y1="201.9" x2="448.0" y2="201.9"/>
+<line class="wi" x1="473.5" y1="72.6" x2="473.5" y2="176.4"/>
 <line class="wi" x1="499.0" y1="201.9" x2="499.0" y2="350.8"/>
 <line class="wi" x1="499.0" y1="274.6" x2="574.8" y2="274.6"/>
 <line class="wi" x1="460.2" y1="316.8" x2="499.0" y2="316.8"/>
 <line class="wi" x1="330.0" y1="276.0" x2="460.2" y2="276.0"/>
 <line class="wi" x1="460.2" y1="276.0" x2="460.2" y2="350.8"/>
 <line class="wi" x1="460.2" y1="350.8" x2="499.0" y2="350.8"/>
-<line class="wi" x1="481.3" y1="350.8" x2="481.3" y2="412.0"/><rect class="room" x="630" y="90" width="81" height="102"/><rect class="shedwall" x="630" y="90" width="81" height="102"/><text class="rl" x="670" y="145">Shed</text><g class="sn door" data-e="binary_sensor.front_door_contact"><line class="hit" x1="217.0" y1="72.0" x2="247.6" y2="72.0"/><line class="op" x1="217.0" y1="72.0" x2="247.6" y2="72.0"/></g><g class="sn door" data-e="binary_sensor.back_door_contact"><line class="hit" x1="161.2" y1="429.0" x2="161.2" y2="459.6"/><line class="op" x1="161.2" y1="429.0" x2="161.2" y2="459.6"/></g><g class="sn door" data-e="binary_sensor.patio_door_contact"><line class="hit" x1="74.2" y1="412.0" x2="135.4" y2="412.0"/><line class="op" x1="74.2" y1="412.0" x2="135.4" y2="412.0"/></g><g class="sn win" data-e="binary_sensor.back_window_contact"><line class="hit" x1="210.2" y1="531.0" x2="244.2" y2="531.0"/><line class="op" x1="210.2" y1="531.0" x2="244.2" y2="531.0"/></g><g class="sn win" data-e="binary_sensor.sitting_room_window_contact"><line class="hit" x1="98.0" y1="41.4" x2="162.6" y2="41.4"/><line class="op" x1="98.0" y1="41.4" x2="162.6" y2="41.4"/></g><g class="sn win" data-e="binary_sensor.colm_window_contact"><line class="hit" x1="398.0" y1="41.4" x2="462.6" y2="41.4"/><line class="op" x1="398.0" y1="41.4" x2="462.6" y2="41.4"/></g><g class="sn win" data-e="binary_sensor.aoife_window_contact"><line class="hit" x1="500.0" y1="72.0" x2="554.4" y2="72.0"/><line class="op" x1="500.0" y1="72.0" x2="554.4" y2="72.0"/></g><g class="sn win" data-e="binary_sensor.cian_window_contact"><line class="hit" x1="360.6" y1="412.0" x2="411.6" y2="412.0"/><line class="op" x1="360.6" y1="412.0" x2="411.6" y2="412.0"/></g><g class="sn win" data-e="binary_sensor.office_window_contact"><line class="hit" x1="513.6" y1="412.0" x2="554.4" y2="412.0"/><line class="op" x1="513.6" y1="412.0" x2="554.4" y2="412.0"/></g><g class="sn door" data-e="binary_sensor.shed_door_contact"><line class="hit" x1="655.5" y1="192.0" x2="686.1" y2="192.0"/><line class="op" x1="655.5" y1="192.0" x2="686.1" y2="192.0"/></g></svg>`;
+<line class="wi" x1="481.3" y1="350.8" x2="481.3" y2="412.0"/>
+<line class="wi" x1="473.5" y1="176.4" x2="448.0" y2="201.9"/>
+<line class="wi" x1="473.5" y1="176.4" x2="499.0" y2="201.9"/>
+<line class="wi" x1="499.0" y1="201.9" x2="574.8" y2="201.9"/><rect class="room" x="630" y="90" width="81" height="102"/><rect class="shedwall" x="630" y="90" width="81" height="102"/><text class="rl" x="670" y="145">Shed</text><g class="sn door" data-e="binary_sensor.front_door_contact"><line class="hit" x1="217.0" y1="72.0" x2="247.6" y2="72.0"/><line class="op" x1="217.0" y1="72.0" x2="247.6" y2="72.0"/></g><g class="sn door" data-e="binary_sensor.back_door_contact"><line class="hit" x1="161.2" y1="429.0" x2="161.2" y2="459.6"/><line class="op" x1="161.2" y1="429.0" x2="161.2" y2="459.6"/></g><g class="sn door" data-e="binary_sensor.patio_door_contact"><line class="hit" x1="74.2" y1="412.0" x2="135.4" y2="412.0"/><line class="op" x1="74.2" y1="412.0" x2="135.4" y2="412.0"/></g><g class="sn win" data-e="binary_sensor.back_window_contact"><line class="hit" x1="210.2" y1="531.0" x2="244.2" y2="531.0"/><line class="op" x1="210.2" y1="531.0" x2="244.2" y2="531.0"/></g><g class="sn win" data-e="binary_sensor.sitting_room_window_contact"><line class="hit" x1="98.0" y1="41.4" x2="162.6" y2="41.4"/><line class="op" x1="98.0" y1="41.4" x2="162.6" y2="41.4"/></g><g class="sn win" data-e="binary_sensor.colm_window_contact"><line class="hit" x1="398.0" y1="41.4" x2="462.6" y2="41.4"/><line class="op" x1="398.0" y1="41.4" x2="462.6" y2="41.4"/></g><g class="sn win" data-e="binary_sensor.aoife_window_contact"><line class="hit" x1="500.0" y1="72.0" x2="554.4" y2="72.0"/><line class="op" x1="500.0" y1="72.0" x2="554.4" y2="72.0"/></g><g class="sn win" data-e="binary_sensor.cian_window_contact"><line class="hit" x1="360.6" y1="412.0" x2="411.6" y2="412.0"/><line class="op" x1="360.6" y1="412.0" x2="411.6" y2="412.0"/></g><g class="sn win" data-e="binary_sensor.office_window_contact"><line class="hit" x1="513.6" y1="412.0" x2="554.4" y2="412.0"/><line class="op" x1="513.6" y1="412.0" x2="554.4" y2="412.0"/></g><g class="sn door" data-e="binary_sensor.shed_door_contact"><line class="hit" x1="655.5" y1="192.0" x2="686.1" y2="192.0"/><line class="op" x1="655.5" y1="192.0" x2="686.1" y2="192.0"/></g></svg>`;
 const SC_LOW = 30;
 const SC_DAY = 86400000;
 const SC_SVC = { disarmed: "alarm_disarm", armed_away: "alarm_arm_away", armed_night: "alarm_arm_night", armed_home: "alarm_arm_home" };
@@ -179,7 +182,7 @@ h3 .r{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:400}
 .tamp{color:var(--sc-rd);font-size:11.5px;margin-left:6px}
 /* phone */
 .ph .blk{padding:12px 14px;border-bottom:1px solid var(--sc-bd)}
-.ph .hero{padding:12px 14px;gap:12px;align-items:flex-start}.ph .shield{width:42px;height:42px}.ph .ht{font-size:18px}.ph .hs{font-size:12.5px}
+.ph .hero{padding:12px 14px;gap:12px;align-items:flex-start;min-height:139px;box-sizing:border-box}   /* his 02-12 pages plan: every phone banner the same height — 139 px (his "make them all 139") */.ph .shield{width:42px;height:42px}.ph .ht{font-size:18px}.ph .hs{font-size:12.5px}
 .ph .chips{margin:8px 0 0;justify-content:flex-start;gap:6px}.ph .chip{font-size:11.5px;padding:2px 9px;border-color:rgba(255,201,77,.5);color:var(--sc-am);background:none}.ph .chip.r{border-color:rgba(255,90,90,.6);color:var(--sc-rd)}
 .pin{display:flex;gap:10px;align-items:center;background:rgba(255,90,90,.1);border:1px solid rgba(255,90,90,.45);border-radius:10px;padding:8px 10px;font-size:12.5px}
 .pin b{color:var(--sc-rd)}.pin .s{color:var(--sc-sec)}

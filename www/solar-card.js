@@ -3,7 +3,7 @@
  * (resource /local/solar-card.js?v=N — bump on every edit). Read-only: nothing here controls anything.
  * Config: layout: desktop | phone. Tariff times/rates below = his automations (peak 17–19, night 23–08); rate NOW comes from SolarCost.
  */
-const SO_VERSION = "5";
+const SO_VERSION = "10";
 const SO_OLD = ["sensor.myenergi_eddi_generated_today", "sensor.myenergi_eddi_grid_import_today"];   // pre-08-2026 solar + grid import (myenergi)
 const SO = {
   pvE: "sensor.solis_pv_power_east", pvW: "sensor.solis_pv_power_west", pv: "sensor.solis_pv_total_power", soc: "sensor.solis_battery_soc", socMin: "sensor.solis_battery_minimum_soc",
@@ -27,7 +27,7 @@ const SO_CSS = `
 :host{--c-card:var(--ha-card-background,var(--card-background-color,#121826));--c-deep:var(--secondary-background-color,#0e1420);--c-ink:var(--primary-text-color,#e8eef7);
  --c-sec:var(--secondary-text-color,#7d8aa6);--c-bd:var(--divider-color,#1d2740);--sol:#ffc94d;--grid:#ff6b6b;--bat:#3ddc84;--house:#35c9e6;--exp:#a880ff;--gr:#3ddc84;--am:#ffc94d;--or:#ff8100;--cy:#35c9e6;
  display:block;color:var(--c-ink)}
-.lt{--gr:#18864b;--am:#b26b00;--or:#c25e00}
+.lt{--gr:#18864b;--am:#b26b00;--or:#c25e00;--cy:#0a7fa0}
 *{box-sizing:border-box}button{font:inherit;color:inherit}
 .grid{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.6fr);gap:14px}
 .ph .grid{grid-template-columns:1fr;gap:10px}
@@ -61,6 +61,24 @@ h3 .hae{display:grid;place-items:center;width:30px;height:30px;margin:-6px -6px 
 .hrow{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--c-bd);font-size:13px}.hrow:last-child{border-bottom:0}
 .rec{margin-top:10px;font-size:12.5px;color:var(--c-sec)}.rec b{color:var(--am);font-weight:500}
 .empty{color:var(--c-sec);font-size:13px;padding:20px 0}
+
+/* ===== his 02-12 pages plan: the tab is ONE card like Alarm — banner inside, boxes become sections with dividers (Alarm card's own CSS values) ===== */
+ha-card#w{overflow:hidden;color:var(--c-ink);container-type:inline-size}
+.hero{display:flex;align-items:center;gap:18px;padding:18px 22px;border-bottom:1px solid var(--c-bd);background:linear-gradient(90deg,rgba(53,201,230,.08),transparent 60%)}
+.shield{width:54px;height:54px;flex:none;border-radius:50%;display:grid;place-items:center;border:2px solid var(--cy);color:var(--cy)}
+.ht{font-size:22px;font-weight:500}
+.hs{color:var(--c-sec);margin-top:2px}
+.hchips{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.hchip{display:flex;align-items:center;gap:6px;background:var(--c-deep);border:1px solid var(--c-bd);border-radius:999px;padding:6px 12px;font-size:13px;color:var(--c-sec)}
+.hchip b{color:var(--c-ink);font-weight:500}
+.ph .hero{padding:12px 14px;gap:12px;align-items:flex-start;min-height:139px}
+.ph .shield{width:42px;height:42px}
+.ph .ht{font-size:18px}.ph .hs{font-size:12.5px}
+.ph .hchips{margin:8px 0 0;justify-content:flex-start;gap:6px}
+.ph .hchip{font-size:11.5px;padding:2px 9px}
+.grid{gap:0}.card{background:none;border:0;border-radius:0}
+.dk .card{padding:18px 20px}.dk .card.flow{border-right:1px solid var(--c-bd)}.dk .card.span2{border-top:1px solid var(--c-bd)}
+.ph .grid{gap:0}.ph .card{padding:14px}.ph .card+.card{border-top:1px solid var(--c-bd)}
 `;
 
 class SolarCard extends HTMLElement {
@@ -73,7 +91,7 @@ class SolarCard extends HTMLElement {
     if (first) { this._loadToday(); this._loadHist(); }
     const ids = [SO.pvE, SO.pvW, SO.soc, SO.bOut, SO.bIn, SO.imp, SO.exp, SO.house, SO.eddi, SO.hw, SO.solT, SO.impT, SO.houseT, SO.costT, SO.rate, SO.fcTm, SO.zeusSoc];
     const sig = ids.map((e) => (h.states[e] || {}).state).join("|");
-    if (sig !== this._sig) { this._sig = sig; this._drawHouse(); this._kpis(); this._next(); }
+    if (sig !== this._sig) { this._sig = sig; this._drawHouse(); this._kpis(); this._next(); this._hero(); }
   }
   connectedCallback() { this._t = setInterval(() => { this._loadToday(); this._next(); }, 5 * 60000); this._t2 = setInterval(() => this._loadHist(), 60 * 60000); }
   disconnectedCallback() { clearInterval(this._t); clearInterval(this._t2); }
@@ -83,14 +101,18 @@ class SolarCard extends HTMLElement {
 
   _build() {
     const ph = this._c.layout === "phone";
-    this._root.innerHTML = `<style>${SO_CSS}</style><div class="${ph ? "ph" : "dk"}" id="w"><div class="grid">
+    const BOLT = "M11 15H6L13 1V9H18L11 23V15Z";
+    const HERO = `<div class="hero" id="hero"><div class="shield"><svg width="${ph ? 22 : 28}" height="${ph ? 22 : 28}" viewBox="0 0 24 24" fill="currentColor"><path d="${BOLT}"/></svg></div>` +
+      (ph ? '<div style="flex:1;min-width:0"><div class="ht" id="ht"></div><div class="hs" id="hs"></div><div class="hchips" id="hchips"></div></div></div>'
+          : '<div><div class="ht" id="ht"></div><div class="hs" id="hs"></div></div><div class="hchips" id="hchips"></div></div>');
+    this._root.innerHTML = `<style>${SO_CSS}</style><ha-card class="${ph ? "ph" : "dk"}" id="w">${HERO}<div class="grid">
       <div class="card flow"><h3>⚡ Now <span class="r" id="nowr"></span><a class="hae" data-energy title="Open the HA Energy dashboard"><ha-icon icon="mdi:chart-box-outline"></ha-icon></a></h3><div id="flow"></div></div>
       <div class="card chart"><h3>📈 Today <span class="r">solar vs forecast · house · grid · battery</span></h3><div class="sc" id="chart"><div class="empty">Loading today…</div></div>
         <div class="lg"><span><i style="background:var(--sol)"></i>Solar</span><span><i style="background:transparent;border-top:2px dashed var(--c-sec)"></i>Solcast forecast</span><span><i style="background:var(--house)"></i>House</span><span><i style="background:rgba(255,107,107,.5)"></i>From grid</span><span><i style="background:var(--bat)"></i>Battery %</span><span><i style="background:linear-gradient(90deg,#24456b,#3a4560,#6b3a1a)"></i>Night / day / peak rate</span></div>
         <div class="kpis" id="kpis"></div></div>
       <div class="card span2"><h3>🧭 Next</h3><div class="next" id="next"></div></div>
       <div class="card span2 hc${ph && this._histOpen ? " open" : ""}"><h3${ph ? ' class="fh" data-fold="hist"' : ""}>📅 History <div class="tabs" id="tabs"></div>${ph ? '<span class="ch">›</span>' : ""}</h3><div class="hist" id="hist"><div class="empty">Loading history…</div></div></div>
-    </div></div>`;
+    </div></ha-card>`;
     this._root.addEventListener("click", (ev) => { const path = ev.composedPath(), en = path.find((n) => n.dataset && n.dataset.energy != null); if (en) { history.pushState(null, "", "/energy"); window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } })); return; } const t = path.find((n) => n.dataset && n.dataset.tab); if (t) { this._tab = t.dataset.tab; this._renderHist(); return; }
       if (path.find((n) => n.dataset && n.dataset.fold === "hist")) { this._histOpen = !this._histOpen; this._root.querySelector(".hc").classList.toggle("open", this._histOpen); if (this._histOpen) this._renderHist(); } });
     this._sig = "";
@@ -204,6 +226,19 @@ class SolarCard extends HTMLElement {
       ["var(--bat)", "Battery", `${soF(this._n(SO.bcT))} <small>in</small> / ${soF(this._n(SO.bdT))} <small>out</small>`, `health ${soF(this._n(SO.soh), 0)}%`],
       ["var(--am)", "Cost today", `€${soF(this._n(SO.costT), 2)}`, `export credit €${soF(this._n(SO.credT), 2)}`]];
     this._root.getElementById("kpis").innerHTML = K.map((k) => `<div class="kpi" style="--c:${k[0]}"><div class="k">${k[1]}</div><div class="v">${k[2]}</div><div class="s">${k[3]}</div></div>`).join("");
+  }
+
+  /* ---------- banner (his 02-12 pages plan): the house drawing's own figures ---------- */
+  _hero() {
+    const n = (e) => this._n(e) || 0, pv = n(SO.pvE) + n(SO.pvW), soc = Math.round(n(SO.soc)), socMin = this._n(SO.socMin) || 20;
+    const bOutRaw = n(SO.bOut), bOut = soc <= socMin && bOutRaw < 100 ? 0 : bOutRaw, bIn = n(SO.bIn), imp = n(SO.imp), exp = n(SO.exp), house = Math.round(n(SO.house));
+    const grid = imp > exp ? `${Math.round(imp)} W from the grid` : exp > 0 ? `${Math.round(exp)} W to the grid` : "grid idle";
+    const rate = this._n(SO.rate), R = this._root;
+    R.getElementById("ht").textContent = `${pv > 20 ? "Solar producing " : "No solar · "}${Math.round(pv)} W`;
+    R.getElementById("hs").textContent = `House now ${house} W · ${grid}`;
+    R.getElementById("hchips").innerHTML = `<span class="hchip">Battery <b>${soc} %</b>${bOut > 20 ? " ↓ " + Math.round(bOut) + " W" : bIn > 20 ? " ↑ " + Math.round(bIn) + " W" : ""}</span>`
+      + `<span class="hchip">Solar today <b>${soF(this._n(SO.solT))} kWh</b></span><span class="hchip">Cost today <b>€${soF(this._n(SO.costT), 2)}</b></span>`
+      + `<span class="hchip">Rate now <b>${rate != null ? (rate * 100).toFixed(2) + "c" : SO.rates[this._band(new Date().getHours() + new Date().getMinutes() / 60)] + "c"}</b></span>`;
   }
 
   /* ---------- NEXT: same rules as his automations ---------- */

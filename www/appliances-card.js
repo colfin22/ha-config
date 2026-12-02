@@ -4,7 +4,7 @@
  * Around them: status line + 7-day chips, per-appliance "Last 7 days" cycle list, 14-day stacked energy bars, 7-day split.
  * No Energy today / This month / Total / This week tiles (his word, 18-11). Display-only apart from his own cards.
  */
-const AP_VERSION = "1";
+const AP_VERSION = "2";
 const AP_DEF = [
   { k: "washing_machine", n: "Washing Machine", hex: "#2196F3", i: "🧺" },
   { k: "dishwasher", n: "Dishwasher", hex: "#4CAF50", i: "🍽" },
@@ -21,15 +21,23 @@ const AP_CSS = `
 .card{background:var(--a-card);border:1px solid var(--a-bd);border-radius:16px;padding:16px 18px;min-width:0}
 h3{margin:0 0 12px;font-size:12px;letter-spacing:.08em;color:var(--a-sec);font-weight:600;text-transform:uppercase;display:flex;align-items:center;gap:8px}
 h3 .r{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:400}
-.hero{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:14px;background:linear-gradient(90deg,rgba(53,201,230,.08),transparent 60%)}
-.hero.run{background:linear-gradient(90deg,rgba(53,201,230,.18),transparent 60%);border-color:rgba(53,201,230,.5)}
-.hero .ic{width:50px;height:50px;border-radius:50%;display:grid;place-items:center;border:2px solid var(--cy);font-size:24px;flex:none;color:var(--cy)}
-.hero .t{font-size:22px}.hero .s{color:var(--a-sec)}
-.chips{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
-.chip{background:var(--a-deep);border:1px solid var(--a-bd);border-radius:999px;padding:6px 12px;font-size:13px;color:var(--a-sec)}.chip b{color:var(--a-ink);font-weight:500}
-.ph .chips{margin-left:0}.ph .hero .t{font-size:18px}.ph .hero{gap:12px;margin-bottom:10px}
+/* ===== his 02-12 pages plan: the tab is ONE card like Alarm — banner inside, boxes become sections with dividers (Alarm card's own CSS values) ===== */
+ha-card#w{overflow:hidden;color:var(--a-ink);container-type:inline-size}
+.hero{display:flex;align-items:center;gap:18px;padding:18px 22px;border-bottom:1px solid var(--a-bd);background:linear-gradient(90deg,rgba(53,201,230,.08),transparent 60%)}
+.hero.run{background:linear-gradient(90deg,rgba(53,201,230,.18),transparent 60%)}
+.shield{width:54px;height:54px;flex:none;border-radius:50%;display:grid;place-items:center;border:2px solid var(--cy);color:var(--cy);font-size:24px;line-height:1}
+.ht{font-size:22px;font-weight:500}
+.hs{color:var(--a-sec);margin-top:2px}
+.hchips{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.hchip{display:flex;align-items:center;gap:6px;background:var(--a-deep);border:1px solid var(--a-bd);border-radius:999px;padding:6px 12px;font-size:13px;color:var(--a-sec)}
+.hchip b{color:var(--a-ink);font-weight:500}
+.ph .hero{padding:12px 14px;gap:12px;align-items:flex-start;min-height:139px}
+.ph .shield{width:42px;height:42px;font-size:20px}
+.ph .ht{font-size:18px}.ph .hs{font-size:12.5px}
+.ph .hchips{margin:8px 0 0;justify-content:flex-start;gap:6px}
+.ph .hchip{font-size:11.5px;padding:2px 9px}
 .apps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.ph .apps{grid-template-columns:1fr;gap:10px}
-.app{display:flex;flex-direction:column;gap:12px;border-top:3px solid var(--c)}.app.run{box-shadow:0 0 0 1px var(--c) inset}
+.app{display:flex;flex-direction:column;gap:12px}
 .cyc{display:grid;grid-template-columns:auto 1fr auto auto;gap:4px 10px;font-size:12.5px;align-items:center}.cyc .d{color:var(--a-sec)}.cyc .h{font-size:11px;color:var(--a-sec);text-transform:uppercase;letter-spacing:.06em}
 .empty{color:var(--a-sec);font-size:12.5px}
 .bottom{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:14px;margin-top:14px}.ph .bottom{grid-template-columns:1fr;gap:10px;margin-top:10px}
@@ -37,6 +45,9 @@ svg.ch{width:100%;height:auto;display:block}.sc{overflow-x:auto}.ph .sc svg.ch{w
 .lg{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--a-sec);margin-top:6px}.lg span{display:flex;align-items:center;gap:6px}.lg i{display:inline-block;width:12px;height:12px;border-radius:3px}
 .split{display:flex;gap:16px;align-items:center}.split svg{width:150px;height:150px;flex:none}
 .split .rows{flex:1;display:grid;gap:8px}.split .row{display:flex;justify-content:space-between;gap:8px;font-size:13px;border-bottom:1px solid var(--a-bd);padding-bottom:6px}
+.apps,.bottom{gap:0;margin-top:0}.card{background:none;border:0;border-radius:0}
+.dk .card{padding:18px 20px}.dk .apps>.card:not(:last-child),.dk .bottom>.card:first-child{border-right:1px solid var(--a-bd)}.bottom{border-top:1px solid var(--a-bd)}
+.ph .apps,.ph .bottom{gap:0;margin-top:0}.ph .card{padding:14px}.ph .apps>.card+.card,.ph .bottom>.card+.card{border-top:1px solid var(--a-bd)}
 `;
 class AppliancesCard extends HTMLElement {
   setConfig(c) {
@@ -83,10 +94,10 @@ class AppliancesCard extends HTMLElement {
   }
   _build() {
     const ph = this._c.layout === "phone";
-    this._root.innerHTML = `<style>${AP_CSS}</style><div class="${ph ? "ph" : "dk"}" id="w"><div class="card hero" id="hero"></div>
+    this._root.innerHTML = `<style>${AP_CSS}</style><ha-card class="${ph ? "ph" : "dk"}" id="w"><div class="hero" id="hero"></div>
       <div class="apps">${this._A.map((a) => `<div class="card app" id="app-${a.k}" style="--c:${a.hex}"><div class="wm" id="wm-${a.k}"></div><div class="wk" id="wk-${a.k}"></div></div>`).join("")}</div>
       <div class="bottom"><div class="card"><h3>⚡ Energy · last 14 days <span class="r">kWh per day</span></h3><div class="sc" id="bars"></div><div class="lg" id="lg"></div></div>
-      <div class="card"><h3>🥧 Split · last 7 days</h3><div class="split" id="split"></div></div></div></div>`;
+      <div class="card"><h3>🥧 Split · last 7 days</h3><div class="split" id="split"></div></div></div></ha-card>`;
     this._els = [null, null, null]; this._sig = "";
     (async () => { try { const helpers = await window.loadCardHelpers();
       this._A.forEach(async (a, i) => { const el = await helpers.createCardElement(a.card); if (this._hass) el.hass = this._hass; this._els[i] = el; const host = this._root.getElementById("wm-" + a.k); if (host) host.appendChild(el); });
@@ -104,10 +115,11 @@ class AppliancesCard extends HTMLElement {
     const ld = A.map((a) => [a, lastStart(a)]).filter((x) => x[1]).sort((p, q) => q[1] - p[1])[0];
     const since = (a) => { const s = this._hass.states[`input_select.${a.k}_run_status`]; return s ? aHM(new Date(s.last_changed)) : ""; };
     const pw = (a) => { const w = this._n(`sensor.${a.k}_socket_power`); return w == null ? "" : w >= 1000 ? (w / 1000).toFixed(1) + " kW" : Math.round(w) + " W"; };
-    const hero = R.getElementById("hero"); hero.className = "card hero" + (running.length ? " run" : "");
-    hero.innerHTML = `<div class="ic">${running.length ? running[0].i : "✓"}</div><div><div class="t">${running.length ? running.map((a) => a.n + " running").join(" · ") : "Nothing running"}</div>
-      <div class="s">${running.length ? running.map((a) => `${pw(a)} · since ${since(a)}`).join(" · ") : ld ? `Last used: ${ld[0].n}, ${aDN[ld[1].getDay()]} ${aDM(ld[1])} ${aHM(ld[1])}` : ""}</div></div>
-      <div class="chips">${this._hist ? `<span class="chip">Last 7 days <b>${allC.length} cycle${allC.length === 1 ? "" : "s"}</b></span>` : ""}<span class="chip"><b>${wkK.toFixed(1)} kWh</b> · 7 days</span>${this._hist ? `<span class="chip">Cycle cost <b>€${wkE.toFixed(2)}</b> · 7 days</span>` : ""}${rate != null ? `<span class="chip">Rate now <b>${(rate * 100).toFixed(1)}c</b></span>` : ""}</div>`;
+    const hero = R.getElementById("hero"); hero.className = "hero" + (running.length ? " run" : ""); const ph = this._c.layout === "phone";
+    const ht = running.length ? running.map((a) => a.n + " running").join(" · ") : "Nothing running";
+    const hs = running.length ? running.map((a) => `${pw(a)} · since ${since(a)}`).join(" · ") : ld ? `Last used: ${ld[0].n}, ${aDN[ld[1].getDay()]} ${aDM(ld[1])} ${aHM(ld[1])}` : "";
+    const chips = `<div class="hchips">${this._hist ? `<span class="hchip">Last 7 days <b>${allC.length} cycle${allC.length === 1 ? "" : "s"}</b></span>` : ""}<span class="hchip"><b>${wkK.toFixed(1)} kWh</b> · 7 days</span>${this._hist ? `<span class="hchip">Cycle cost <b>€${wkE.toFixed(2)}</b> · 7 days</span>` : ""}${rate != null ? `<span class="hchip">Rate now <b>${(rate * 100).toFixed(1)}c</b></span>` : ""}</div>`;
+    hero.innerHTML = `<div class="shield">${running.length ? running[0].i : "✓"}</div>` + (ph ? `<div style="flex:1;min-width:0"><div class="ht">${ht}</div><div class="hs">${hs}</div>${chips}</div>` : `<div><div class="ht">${ht}</div><div class="hs">${hs}</div></div>${chips}`);
     A.forEach((a) => {
       R.getElementById("app-" + a.k).classList.toggle("run", this._run(a));
       if (!this._hist) return;

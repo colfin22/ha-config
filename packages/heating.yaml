@@ -2,3 +2,23 @@ input_boolean:
   heating_away_mode_active:
     name: "Heating Away Mode Active"
     icon: mdi:thermostat
+
+# Cold morning start (02-12-2026): Node-RED's nightly forecast decision (heat-fc-fn),
+# sent as event 'heating_preheat' each night at the Household-page forecast time.
+# State = minutes the morning warm-up starts before wake time (0 = no early start).
+template:
+  - triggers:
+      - trigger: event
+        event_type: heating_preheat
+    sensor:
+      - name: Heating Cold Morning Start
+        unique_id: heating_cold_morning_start
+        icon: mdi:weather-snowy-heavy
+        unit_of_measurement: min
+        state: "{{ trigger.event.data.lead_mins | int(0) }}"
+        attributes:
+          for_day: "{{ trigger.event.data.for_day }}"
+          forecast_low: "{{ trigger.event.data.forecast_low }}"
+          wake: "{{ trigger.event.data.wake }}"
+          start: "{{ trigger.event.data.start }}"
+          checked: "{{ trigger.event.data.checked }}"
