@@ -5,8 +5,8 @@
  * (Home.xml plan) with room colours, doors/windows, camera dots + beams from HIS markup (beam turns per his corrections), and
  * dashed lines from each box to its camera, recomputed on resize.
  */
-const CW_VERSION = "17";
-const CW_OCC = { "Front Van": "binary_sensor.front_van_all_occupancy", Doorbell: "binary_sensor.doorbell_all_occupancy", "Front Car": "binary_sensor.front_car_all_occupancy", "Rear Door": "binary_sensor.rear_door_all_occupancy", "Rear Shed": "binary_sensor.rear_shed_all_occupancy" }; // his cctv-card occupancy sensors (Frigate)
+const CW_VERSION = "24";
+const CW_OCC = { "Front Van": "sensor.front_van_review_status", Doorbell: "sensor.doorbell_review_status", "Front Car": "sensor.front_car_review_status", "Rear Door": "sensor.rear_door_review_status", "Rear Shed": "sensor.rear_shed_review_status" }; // Frigate review status NONE/DETECTION/ALERT — beam flashes on ALERT only (his 19-11)
 const CW_PLAN = `<svg viewBox="10 20 290 530" class="plan" id="pl"><text class="fl" x="30" y="22">GROUND</text><text class="fl" x="330" y="22">FIRST</text><text class="fl" x="630" y="22">YARD</text><polygon class="room mot" data-m="binary_sensor.sitting_room_presence_occupancy" points="30.0,72.0 84.4,72.0 84.4,41.4 176.2,41.4 176.2,72.0 206.8,72.0 206.8,196.1 159.2,243.7 30.0,243.7"/>
 <text class="rl" x="118.4" y="142.6">Sitting Room</text>
 <polygon class="room mot" data-m="binary_sensor.hallway_motion_sensor_occupancy" points="206.8,72.0 274.8,72.0 274.8,243.7 221.8,243.7 201.4,264.1 201.4,281.1 30.0,281.1 30.0,243.7 159.2,243.7 206.8,196.1"/>
@@ -69,7 +69,7 @@ const CW_PLAN = `<svg viewBox="10 20 290 530" class="plan" id="pl"><text class="
 <line class="wi" x1="460.2" y1="276.0" x2="460.2" y2="350.8"/>
 <line class="wi" x1="460.2" y1="350.8" x2="499.0" y2="350.8"/>
 <line class="wi" x1="481.3" y1="350.8" x2="481.3" y2="412.0"/><rect class="room" x="630" y="90" width="81" height="102"/><rect class="shedwall" x="630" y="90" width="81" height="102"/><text class="rl" x="670" y="145">Shed</text><g class="sn door" data-e="binary_sensor.front_door_contact"><line class="hit" x1="217.0" y1="72.0" x2="247.6" y2="72.0"/><line class="op" x1="217.0" y1="72.0" x2="247.6" y2="72.0"/></g><g class="sn door" data-e="binary_sensor.back_door_contact"><line class="hit" x1="161.2" y1="429.0" x2="161.2" y2="459.6"/><line class="op" x1="161.2" y1="429.0" x2="161.2" y2="459.6"/></g><g class="sn door" data-e="binary_sensor.patio_door_contact"><line class="hit" x1="74.2" y1="412.0" x2="135.4" y2="412.0"/><line class="op" x1="74.2" y1="412.0" x2="135.4" y2="412.0"/></g><g class="sn win" data-e="binary_sensor.back_window_contact"><line class="hit" x1="210.2" y1="531.0" x2="244.2" y2="531.0"/><line class="op" x1="210.2" y1="531.0" x2="244.2" y2="531.0"/></g><g class="sn win" data-e="binary_sensor.sitting_room_window_contact"><line class="hit" x1="98.0" y1="41.4" x2="162.6" y2="41.4"/><line class="op" x1="98.0" y1="41.4" x2="162.6" y2="41.4"/></g><g class="sn win" data-e="binary_sensor.colm_window_contact"><line class="hit" x1="398.0" y1="41.4" x2="462.6" y2="41.4"/><line class="op" x1="398.0" y1="41.4" x2="462.6" y2="41.4"/></g><g class="sn win" data-e="binary_sensor.aoife_window_contact"><line class="hit" x1="500.0" y1="72.0" x2="554.4" y2="72.0"/><line class="op" x1="500.0" y1="72.0" x2="554.4" y2="72.0"/></g><g class="sn win" data-e="binary_sensor.cian_window_contact"><line class="hit" x1="360.6" y1="412.0" x2="411.6" y2="412.0"/><line class="op" x1="360.6" y1="412.0" x2="411.6" y2="412.0"/></g><g class="sn win" data-e="binary_sensor.office_window_contact"><line class="hit" x1="513.6" y1="412.0" x2="554.4" y2="412.0"/><line class="op" x1="513.6" y1="412.0" x2="554.4" y2="412.0"/></g><g class="sn door" data-e="binary_sensor.shed_door_contact"><line class="hit" x1="655.5" y1="192.0" x2="686.1" y2="192.0"/><line class="op" x1="655.5" y1="192.0" x2="686.1" y2="192.0"/></g></svg>`;
-const CW_CAMS = {"M": {"Front Van": [33.5, 64.7, -60, true], "Doorbell": [211.3, 64.7, -65, true], "Front Car": [268.3, 64.7, -128, true], "Rear Door": [38.7, 417.0, 40, true], "Rear Shed": [234.0, 412.0, 95, true]}, "BEAM": {"Rear Door": [160, 38], "Rear Shed": [160, 38], "Front Van": [130, 38], "Front Car": [130, 38]}};   // M: name -> [x, y, angle°, known] in plan units; BEAM: name -> [radius, half-angle]
+const CW_CAMS = {"M": {"Front Van": [33.5, 64.7, -60, true], "Doorbell": [211.3, 64.7, -65, true], "Front Car": [268.3, 64.7, -128, true], "Rear Door": [38.7, 417.0, 40, true], "Rear Shed": [234.0, 412.0, 95, true]}, "BEAM": {"Rear Door": [160, 38], "Rear Shed": [160, 38], "Front Van": [160, 38], "Front Car": [160, 38]}};   // M: name -> [x, y, angle°, known] in plan units; BEAM: name -> [radius, half-angle]
 const CW_RC = { "Sitting Room": "#2b3a5c", Hallway: "#33405a", Toilet: "#2d4a55", Kitchen: "#3b3a2c", Utility: "#3a3342" };
 const CW_RC_LT = { "Sitting Room": "#dfe6f5", Hallway: "#e4e8f0", Toilet: "#dcecef", Kitchen: "#efecdc", Utility: "#ece4ef" };
 const CW_CSS = `
@@ -77,25 +77,26 @@ const CW_CSS = `
 ha-card{position:relative;overflow:hidden;height:calc(var(--cctv-live-height, 751px) - 2px);min-height:600px}
 .el{position:absolute;transform:translate(-50%,-50%);z-index:3}
 .map{position:absolute;left:0;right:0;top:136px;bottom:136px;display:flex;justify-content:center;align-items:center;z-index:1}
-.map svg.plan{height:80%;width:auto;aspect-ratio:290/530;overflow:visible;transform:translateY(22px)}
+.map svg.plan{height:77%;width:auto;aspect-ratio:290/530;overflow:visible;transform:translateY(44px)}
 .links{position:absolute;left:0;top:0;width:100%;height:100%;z-index:2;pointer-events:none;overflow:visible}
-.plan .room{stroke:none}.plan .we{stroke:#9fb0c8;stroke-width:6;stroke-linecap:round}.plan .wi{stroke:#9fb0c8;stroke-opacity:.6;stroke-width:2.5}
-.plan .rl{fill:#c7d0e0;font-size:10.5px;text-anchor:middle;font-weight:500;letter-spacing:.03em}.plan .rl.sm{font-size:8px}
+.plan .room{stroke:none;fill:var(--secondary-background-color,#0e1420)}   /* same as the Security card's map (his 20-11) */
+.plan .we{stroke:var(--secondary-text-color,#7d8aa6);stroke-opacity:.55;stroke-width:6;stroke-linecap:square}.plan .wi{stroke:var(--secondary-text-color,#7d8aa6);stroke-opacity:.35;stroke-width:2.5}
+.plan .rl{fill:var(--secondary-text-color,#7d8aa6);font-size:11px;text-anchor:middle}.plan .rl.sm{font-size:8.5px}
 .plan .fl,.plan .shedwall{display:none}.plan .sn .hit{stroke:transparent}
 .plan .sn.door .op{stroke:#ffc94d;stroke-width:6;stroke-linecap:round}.plan .sn.win .op{stroke:#35c9e6;stroke-width:4;stroke-linecap:round}
  .plan .cone{fill:rgba(255,201,77,.13);stroke:rgba(255,201,77,.55);stroke-width:1;transition:fill .4s,stroke .4s}
 .plan .cone.det{fill:rgba(255,201,77,.42);stroke:#ffc94d;stroke-width:2;animation:cwpulse 1.2s ease-in-out infinite}
 .plan circle.cam.det{animation:cwpulse 1.2s ease-in-out infinite}
 @keyframes cwpulse{50%{opacity:.45}}
-.lt .plan .we,.lt .plan .wi{stroke:#7d8aa6}.lt .plan .rl{fill:#46536e}.lt .plan .sn.door .op{stroke:#e0a100}.lt .plan .sn.win .op{stroke:#1e9fc0}
+.lt .plan .sn.door .op{stroke:#e0a100}.lt .plan .sn.win .op{stroke:#1e9fc0}
 `;
 class CctvWhereCard extends HTMLElement {
   setConfig(c) { if (!c || !Array.isArray(c.elements)) throw new Error("cctv-where-card: elements (his 5 button-card boxes) required"); this._c = c; this._els = []; if (this._root) this._build(); }
   getCardSize() { return 12; }
   getGridOptions() { return { columns: "full" }; }
   set hass(h) { this._hass = h; if (!this._root) { this._root = this.attachShadow({ mode: "open" }); this._build(); } this._els.forEach((e) => (e.hass = h)); this._theme(); this._detect(); }
-  _detect() { const svg = this._root && this._root.querySelector("svg.plan"); if (!svg || !this._hass) return; // beam + dot light up while that camera is detecting
-    Object.entries(CW_OCC).forEach(([n, e]) => { const on = (this._hass.states[e] || {}).state === "on"; svg.querySelectorAll(`[data-cone="${n}"],circle[data-n="${n}"]`).forEach((x) => x.classList.toggle("det", on)); }); }
+  _detect() { const svg = this._root && this._root.querySelector("svg.plan"); if (!svg || !this._hass) return; // beam + dot light up while that camera has an ALERT in progress
+    Object.entries(CW_OCC).forEach(([n, e]) => { const on = (this._hass.states[e] || {}).state === "ALERT"; svg.querySelectorAll(`[data-cone="${n}"],circle[data-n="${n}"]`).forEach((x) => x.classList.toggle("det", on)); }); }
   connectedCallback() { if (this._root && !this._ro) this._observe(); }
   disconnectedCallback() { if (this._ro) { this._ro.disconnect(); this._ro = null; } }
   _theme() {
@@ -112,7 +113,7 @@ class CctvWhereCard extends HTMLElement {
       [...svg.querySelectorAll("polygon,line,text,g,rect")].forEach((el) => { try { const b = el.getBBox(); if (b.x > 300) el.remove(); } catch (e) { /* not rendered */ } });
       const defs = document.createElementNS(NS, "defs"); defs.innerHTML = '<pattern id="cwgrain" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M0 6 L6 0" stroke="rgba(255,255,255,.035)" stroke-width="1"/></pattern>'; svg.prepend(defs);
       svg.querySelectorAll("polygon.room").forEach((p) => { const b = p.getBBox(); const lab = [...svg.querySelectorAll(".rl")].find((t) => { const x = +t.getAttribute("x"), y = +t.getAttribute("y"); return x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height; });
-        p.dataset.room = lab ? lab.textContent : ""; const g = p.cloneNode(); g.setAttribute("fill", "url(#cwgrain)"); g.removeAttribute("class"); g.removeAttribute("data-room"); p.after(g); });
+        p.dataset.room = lab ? lab.textContent : ""; });   // diagonal 'grain' hatch over the rooms removed (his 21-11)
       this._colour();
       Object.entries(CW_CAMS.M).forEach(([n, [x, y, a]]) => { const [r, hh] = (CW_CAMS.BEAM && CW_CAMS.BEAM[n]) || [70, 28];
         const P = (t) => [x + r * Math.cos(t * Math.PI / 180), y + r * Math.sin(t * Math.PI / 180)], [x1, y1] = P(a - hh), [x2, y2] = P(a + hh);
@@ -124,16 +125,31 @@ class CctvWhereCard extends HTMLElement {
     this._els = [];
     (async () => { const helpers = await window.loadCardHelpers();
       for (const e of this._c.elements) { const cfg = Object.assign({}, e); const style = cfg.style || {}; delete cfg.style;
-        const wrap = document.createElement("div"); wrap.className = "el"; Object.entries(style).forEach(([k, v]) => wrap.style.setProperty(k, v)); wrap.dataset.n = cfg.name || "";
+        const wrap = document.createElement("div"); wrap.className = "el"; Object.entries(style).forEach(([k, v]) => wrap.style.setProperty(k, v)); wrap.dataset.n = cfg.name || ""; wrap.dataset.row = /100%/.test(String(style.top || "")) ? "b" : "t"; if (this._ro) this._ro.observe(wrap);
         const el = await helpers.createCardElement(cfg); if (this._hass) el.hass = this._hass; this._els.push(el); wrap.appendChild(el); card.appendChild(wrap); }
       setTimeout(() => this._lines(), 400); setTimeout(() => this._lines(), 1500);
     })();
     this._observe();
   }
   _colour() { const svg = this._root && this._root.querySelector("svg.plan"); if (!svg) return; const RC = this._lt ? CW_RC_LT : CW_RC;
-    svg.querySelectorAll("polygon.room").forEach((p) => p.setAttribute("fill", RC[p.dataset.room] || (this._lt ? "#e7ecf5" : "#2a3348"))); }
+    svg.querySelectorAll("polygon.room").forEach((p) => p.removeAttribute("fill")); }   // rooms take the Security card colour from CSS (his 20-11); CW_RC kept unused
   _observe() { const card = this._root.querySelector("ha-card"); if (!card || !window.ResizeObserver) return; this._ro = new ResizeObserver(() => this._lines()); this._ro.observe(card); }
+  // his 02-12: on wide screens his 30%-wide boxes grew past the 70 px they hang from (top row cut off) and the cones ran into them.
+  // Top row now sits 8 px below the top edge, bottom row 8 px above the bottom edge (his width + left kept); the map (with its cones) fills the gap between.
+  _fit() {
+    const card = this._root.querySelector("ha-card"), map = this._root.querySelector(".map"), svg = this._root.querySelector("svg.plan"); if (!card || !map || !svg) return;
+    const cr = card.getBoundingClientRect(); if (!cr.height) return; const M = 8, els = [...this._root.querySelectorAll(".el")];
+    els.forEach((w) => { const h = w.getBoundingClientRect().height; if (!h) return; w.style.top = w.dataset.row === "b" ? `calc(100% - ${Math.round(M + h / 2)}px)` : `${Math.round(M + h / 2)}px`; });
+    const tb = els.filter((w) => w.dataset.row === "t").map((w) => w.getBoundingClientRect().bottom - cr.top), bt = els.filter((w) => w.dataset.row === "b").map((w) => w.getBoundingClientRect().top - cr.top);
+    const top = (tb.length ? Math.max(...tb) : 0) + M, bot = (bt.length ? Math.min(...bt) : cr.height) - M, A = bot - top; if (A < 100) return;
+    map.style.top = top + "px"; map.style.bottom = (cr.height - bot) + "px";
+    const U = () => { const r = [svg, ...svg.querySelectorAll(".cone,circle.cam")].map((x) => x.getBoundingClientRect()).filter((b) => b.height); return [Math.min(...r.map((b) => b.top)), Math.max(...r.map((b) => b.bottom))]; };
+    svg.style.transform = "none"; const S = svg.getBoundingClientRect().height; if (!S) return; let [u0, u1] = U();
+    const sc = Math.min(A / (u1 - u0), (cr.width - 2 * M) / (S * 290 / 530) * 1); svg.style.height = Math.floor(S * sc) + "px";
+    [u0, u1] = U(); const shift = cr.top + top + (A - (u1 - u0)) / 2 - u0; svg.style.transform = `translateY(${Math.round(shift)}px)`;
+  }
   _lines() {
+    this._fit();
     const card = this._root.querySelector("ha-card"), lk = this._root.getElementById("lk"), svg = this._root.querySelector("svg.plan"); if (!card || !lk || !svg) return;
     const wr = card.getBoundingClientRect(); let s = "";
     this._root.querySelectorAll(".el").forEach((b) => { const n = b.dataset.n, d = svg.querySelector(`circle[data-n="${n}"]`); if (!d) return; const br = b.getBoundingClientRect(), dr = d.getBoundingClientRect(); if (!br.width || !dr.width) return;

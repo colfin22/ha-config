@@ -46,7 +46,7 @@
       },
       {
         "id": "d9cfb2aa2826419481121c12f6b25a8c",
-        "url": "/local/security-card.js?v=6",
+        "url": "/local/security-card.js?v=8",
         "type": "module"
       },
       {
@@ -61,27 +61,27 @@
       },
       {
         "id": "f3395ba2401a4413b6d39abef92d4b8a",
-        "url": "/local/solar-card.js?v=6",
+        "url": "/local/solar-card.js?v=10",
         "type": "module"
       },
       {
         "id": "83a9ba261e054cd1a580cd4288a73f70",
-        "url": "/local/climate-card.js?v=18",
+        "url": "/local/climate-card.js?v=20",
         "type": "module"
       },
       {
         "id": "ca9f07f101f34604a08d329f1ee0ad07",
-        "url": "/local/appliances-card.js?v=1",
+        "url": "/local/appliances-card.js?v=2",
         "type": "module"
       },
       {
         "id": "63ad839d5fa14d0b9d17efaf09b34043",
-        "url": "/local/cars-card.js?v=6",
+        "url": "/local/cars-card.js?v=7",
         "type": "module"
       },
       {
         "id": "12787fbd92c6420588e7e69cf3e6215a",
-        "url": "/local/cctv-where-card.js?v=23",
+        "url": "/local/cctv-where-card.js?v=24",
         "type": "module"
       },
       {
@@ -137,6 +137,11 @@
       {
         "id": "cd30d55c9b074ee8bb1ce8327f97c45f",
         "url": "/local/community/calendar-card-pro/calendar-card-pro.js?v=939311749-v6.1.1",
+        "type": "module"
+      },
+      {
+        "id": "6e16883380224051aef3e8a27c21bf7d",
+        "url": "/local/cctv-page-card.js?v=1",
         "type": "module"
       }
     ]

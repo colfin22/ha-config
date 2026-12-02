@@ -2,7 +2,7 @@
  * Source ~/homelab/cars-mock/card/cars-card.js -> /config/www/cars-card.js (resource ?v=N, bump on every edit). Display-only; photo tap = config `app_url` (his Car Costs app; kept in the dashboard, not in this public file).
  * Last fuel price: sensor.<car>_car_fuel_price; "since" = the hour the price changed (HA has no fill date) from HOURLY long-term statistics.
  */
-const CA_VERSION = "5";
+const CA_VERSION = "7";
 const CA_CARS = [{ p: "olivias", n: "Olivia's Car", img: "/api/infra_private/car_costs/car1.jpg", col: "#35c9e6" }, { p: "colms", n: "Colm's Car", img: "/api/infra_private/car_costs/car2.jpg", col: "#ffb300" }];
 const CA_CSS = `
 :host{--card:var(--ha-card-background,var(--card-background-color,#121826));--deep:var(--secondary-background-color,#0e1420);--bd:var(--divider-color,#1d2740);--ink:var(--primary-text-color,#e8eef7);--sec:var(--secondary-text-color,#7d8aa6);--cy:#35c9e6;--gr:#3ddc84;--am:#ffc94d;--rd:#ff5a5a;--fuel:#ffb300;display:block;color:var(--ink)}
@@ -15,14 +15,25 @@ const CA_CSS = `
 .card{background:var(--card);border:1px solid var(--bd);border-radius:16px;padding:16px 18px;min-width:0}
 h3{margin:0 0 10px;font-size:12px;letter-spacing:.08em;color:var(--sec);font-weight:600;text-transform:uppercase;display:flex;align-items:center;gap:8px}
 h3 .r{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:400}
-.top{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:14px}
-.top .ic{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;border:2px solid var(--am);color:var(--am);font-size:20px;flex:none}
-.top .t{font-size:20px}.top .s{color:var(--sec)}
+/* ===== his 02-12 pages plan: the tab is ONE card like Alarm — banner inside (amber = something due), boxes become sections with dividers (Alarm card's own CSS values) ===== */
+ha-card#w{overflow:hidden;color:var(--ink);container-type:inline-size}
+.hero{display:flex;align-items:center;gap:18px;padding:18px 22px;border-bottom:1px solid var(--bd);background:linear-gradient(90deg,rgba(255,201,77,.12),transparent 60%)}
+.shield{width:54px;height:54px;flex:none;border-radius:50%;display:grid;place-items:center;border:2px solid var(--am);color:var(--am);font-size:24px;line-height:1}
+.ht{font-size:22px;font-weight:500}
+.hs{color:var(--sec);margin-top:2px}
+.hchips{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.hchip{display:flex;align-items:center;gap:6px;background:var(--deep);border:1px solid var(--bd);border-radius:999px;padding:6px 12px;font-size:13px;color:var(--sec)}
+.hchip b{color:var(--ink);font-weight:500}
+.ph .hero{padding:12px 14px;gap:12px;align-items:flex-start;min-height:139px}
+.ph .shield{width:42px;height:42px;font-size:20px}
+.ph .ht{font-size:18px}.ph .hs{font-size:12.5px}
+.ph .hchips{margin:8px 0 0;justify-content:flex-start;gap:6px}
+.ph .hchip{font-size:11.5px;padding:2px 9px}
 .chips{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}.ph .chips{margin-left:0}
 .chip{background:var(--deep);border:1px solid var(--bd);border-radius:999px;padding:5px 12px;font-size:12.5px;color:var(--sec)}.chip b{color:var(--ink);font-weight:500}
 .cars{display:grid;grid-template-columns:1fr 1fr;gap:14px}.ph .cars{grid-template-columns:1fr;gap:10px}
 .car{display:flex;flex-direction:column;gap:14px}
-.photo{position:relative;border-radius:12px;overflow:hidden;aspect-ratio:4/3;background:#000;cursor:pointer}
+.photo{position:relative;border-radius:12px;overflow:hidden;aspect-ratio:3/2;background:#000;cursor:pointer}
 .photo img{width:100%;height:100%;object-fit:cover;display:block;filter:brightness(.92)}
 .photo:after{content:"";position:absolute;inset:0 0 auto 0;height:90px;background:linear-gradient(rgba(0,0,0,.55),transparent);pointer-events:none}.photo .nm,.photo .rg,.photo .nx{z-index:1}
 .photo .nm{position:absolute;left:14px;top:10px;font-size:24px;color:#fff;text-shadow:0 1px 6px #000}.photo .rg{position:absolute;left:14px;top:44px;font-size:12.5px;color:#fff;background:rgba(0,0,0,.55);border-radius:6px;padding:2px 8px;letter-spacing:.06em}
@@ -47,6 +58,9 @@ h3 .r{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:400}
 .cmp svg{width:100%;height:auto;display:block}.lg{display:flex;gap:14px;font-size:12px;color:var(--sec);margin-top:6px}.lg i{display:inline-block;width:16px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
 
 
+.cars{gap:0}.card{background:none;border:0;border-radius:0}.cmp{border-top:1px solid var(--bd);margin-top:0!important}
+.dk .card{padding:18px 20px}.dk .cars>.card:first-child{border-right:1px solid var(--bd)}
+.ph .card{padding:14px}.ph .cars>.card+.card{border-top:1px solid var(--bd)}
 `;
 const c2_ = (n) => String(n).padStart(2, "0"), cdm = (d) => c2_(d.getDate()) + "-" + c2_(d.getMonth() + 1), cdmy = (d) => cdm(d) + "-" + d.getFullYear();
 const CAT = { fuel: "#ffb300", insurance: "#4c9be8", tax: "#a880ff", nct: "#3ddc84", service: "#35c9e6", repair: "#ff6b6b", tyres: "#9aa7c2", misc: "#5b6f91" };
@@ -81,8 +95,8 @@ class CarsCard extends HTMLElement {
     return res;
   }
   _build() {
-    this._root.innerHTML = `<style>${CA_CSS}</style><div class="${this._c.layout === "phone" ? "ph" : "dk"}" id="w"><div class="card top" id="top"></div><div class="cars" id="cars"></div>
-      <div class="card cmp" style="margin-top:14px"><h3>⛽ Fuel price <span class="r">€ per litre since July</span></h3><div class="hd" id="lastp"></div><div id="cmp"></div><div class="lg" id="clg"></div></div></div>`;
+    this._root.innerHTML = `<style>${CA_CSS}</style><ha-card class="${this._c.layout === "phone" ? "ph" : "dk"}" id="w"><div class="hero" id="top"></div><div class="cars" id="cars"></div>
+      <div class="card cmp" style="margin-top:14px"><h3>⛽ Fuel price <span class="r">€ per litre since July</span></h3><div class="hd" id="lastp"></div><div id="cmp"></div><div class="lg" id="clg"></div></div></ha-card>`;
     this._root.addEventListener("click", (ev) => { if (ev.composedPath().some((n) => n.classList && n.classList.contains("photo"))) this._c.app_url && window.open(this._c.app_url, "_blank"); });
     this._sig = "";
   }
@@ -93,8 +107,9 @@ class CarsCard extends HTMLElement {
       const lum = m ? parseInt(m[1].slice(0, 2), 16) * .299 + parseInt(m[1].slice(2, 4), 16) * .587 + parseInt(m[1].slice(4, 6), 16) * .114 : 255; R.getElementById("w").classList.toggle("lt", lum < 128); }
     const dues = (this._at("sensor.car_costs_next_due", "dues") || []).filter((d) => d.item !== "Timing belt" || d.days <= 183).slice().sort((a, b) => a.days - b.days), n0 = dues[0];
     const nm = (s) => s.replace("Olivias Car", "Olivia's car").replace("Colms Car", "Colm's car");
-    R.getElementById("top").innerHTML = n0 ? `<div class="ic">📅</div><div><div class="t">${nm(n0.car)}: ${n0.item} in ${n0.days} days</div><div class="s">${n0.item} due ${cdmy(new Date(n0.date))}</div></div>
-      <div class="chips">${dues.slice(1, 4).map((d) => `<span class="chip">${nm(d.car)} · ${d.item} <b>${d.days} d</b></span>`).join("")}</div>` : "";
+    const ph = this._c.layout === "phone", chips = `<div class="hchips">${dues.slice(1, 4).map((d) => `<span class="hchip">${nm(d.car)} · ${d.item} <b>${d.days} d</b></span>`).join("")}</div>`;
+    const tx = n0 ? `<div class="ht">${nm(n0.car)}: ${n0.item} in ${n0.days} days</div><div class="hs">${n0.item} due ${cdmy(new Date(n0.date))}</div>` : "";
+    R.getElementById("top").innerHTML = n0 ? `<div class="shield">📅</div>` + (ph ? `<div style="flex:1;min-width:0">${tx}${chips}</div>` : `<div>${tx}</div>${chips}`) : "";
     const cars = this._at("sensor.car_costs_next_due", "cars") || [];
     R.getElementById("cars").innerHTML = CA_CARS.map((c) => {
       const I = cars.find((x) => x.name.toLowerCase().startsWith(c.p.replace(/s$/, ""))) || {}, pe = `sensor.${c.p}_car_`;
