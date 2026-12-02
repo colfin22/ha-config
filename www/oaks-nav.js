@@ -1,3 +1,4 @@
+// oaks-nav v35b = v35 + warning strip rebuilt only when its text changes (his 02-12 'home page jumping')
 // oaks-nav v35 = v34 + weather warning: desktop = colour band behind the banner, text centred; phone = full-width strip on Home only (his to-do 02-12)
 // oaks-nav v34 = v33 + Home v2 bar (gated by V2 / V2_LIVE, his 26-11)
 /* oaks-nav.js — banner + section tabs for the 6-section layout (mock ha-sidebar-mock-v2, accepted 25-11-2026).
@@ -283,8 +284,8 @@ class OaksNav extends HTMLElement {
         const where = "";   // v35: counties dropped (desktop band has room for kind + time only); full headline in the tooltip
         const go = url("home", "weather-detail");
         const html = `<ha-icon icon="mdi:alert"></ha-icon><span class="wt"><b>${esc(lv[0].toUpperCase() + lv.slice(1).toLowerCase())} ${esc(kind.toLowerCase())}</b>${esc(where)}${day ? " · until " + t + " " + day : ""}</span><span class="go">Details ›</span>`;
-        if (phoneOn) { ww.className = "wxw " + lvl; ww.dataset.go = go; ww.href = go; ww.innerHTML = html; }
-        if (deskOn) { const wc = this._q(".wxc"); wc.dataset.go = go; wc.href = go; wc.title = hl + " (tap for details)"; wc.innerHTML = html.replace("Details ›", "›"); } }
+        if (phoneOn) { ww.className = "wxw " + lvl; ww.dataset.go = go; ww.href = go; if (ww.__html !== html) { ww.__html = html; ww.innerHTML = html; } }   // his 02-12 "home page jumping": rebuild only when the text changes (a fresh icon is 2 px short for a moment → page gap flipped 77/75)
+        if (deskOn) { const wc = this._q(".wxc"); wc.dataset.go = go; wc.href = go; wc.title = hl + " (tap for details)"; const dh = html.replace("Details ›", "›"); if (wc.__html !== dh) { wc.__html = dh; wc.innerHTML = dh; } } }
       // Home v2 places its text at a fixed banner height: tell it how much the phone strip adds
       const wxh = phoneOn ? Math.ceil(ww.getBoundingClientRect().height) + 8 : 0;
       if (String(wxh) !== this.dataset.wxh) { this.dataset.wxh = wxh; requestAnimationFrame(() => window.dispatchEvent(new Event("resize"))); } }
