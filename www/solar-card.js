@@ -35,6 +35,7 @@ const SO_CSS = `
 .span2{grid-column:1/-1}
 h3{margin:0 0 12px;font-size:12px;letter-spacing:.08em;color:var(--c-sec);font-weight:600;text-transform:uppercase;display:flex;align-items:center;gap:8px}
 h3 .r{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:400}
+h3 .hae{display:grid;place-items:center;width:30px;height:30px;margin:-6px -6px -6px 0;border-radius:8px;cursor:pointer;color:var(--c-sec);--mdc-icon-size:20px}h3 .hae:hover{background:var(--c-bd);color:var(--primary-text-color)}
 .flow svg{width:100%;height:auto;display:block}
 @keyframes flow{to{stroke-dashoffset:-12}}
 .chart svg{width:100%;height:auto;display:block}
@@ -83,14 +84,14 @@ class SolarCard extends HTMLElement {
   _build() {
     const ph = this._c.layout === "phone";
     this._root.innerHTML = `<style>${SO_CSS}</style><div class="${ph ? "ph" : "dk"}" id="w"><div class="grid">
-      <div class="card flow"><h3>⚡ Now <span class="r" id="nowr"></span></h3><div id="flow"></div></div>
+      <div class="card flow"><h3>⚡ Now <span class="r" id="nowr"></span><a class="hae" data-energy title="Open the HA Energy dashboard"><ha-icon icon="mdi:chart-box-outline"></ha-icon></a></h3><div id="flow"></div></div>
       <div class="card chart"><h3>📈 Today <span class="r">solar vs forecast · house · grid · battery</span></h3><div class="sc" id="chart"><div class="empty">Loading today…</div></div>
         <div class="lg"><span><i style="background:var(--sol)"></i>Solar</span><span><i style="background:transparent;border-top:2px dashed var(--c-sec)"></i>Solcast forecast</span><span><i style="background:var(--house)"></i>House</span><span><i style="background:rgba(255,107,107,.5)"></i>From grid</span><span><i style="background:var(--bat)"></i>Battery %</span><span><i style="background:linear-gradient(90deg,#24456b,#3a4560,#6b3a1a)"></i>Night / day / peak rate</span></div>
         <div class="kpis" id="kpis"></div></div>
       <div class="card span2"><h3>🧭 Next</h3><div class="next" id="next"></div></div>
       <div class="card span2 hc${ph && this._histOpen ? " open" : ""}"><h3${ph ? ' class="fh" data-fold="hist"' : ""}>📅 History <div class="tabs" id="tabs"></div>${ph ? '<span class="ch">›</span>' : ""}</h3><div class="hist" id="hist"><div class="empty">Loading history…</div></div></div>
     </div></div>`;
-    this._root.addEventListener("click", (ev) => { const path = ev.composedPath(), t = path.find((n) => n.dataset && n.dataset.tab); if (t) { this._tab = t.dataset.tab; this._renderHist(); return; }
+    this._root.addEventListener("click", (ev) => { const path = ev.composedPath(), en = path.find((n) => n.dataset && n.dataset.energy != null); if (en) { history.pushState(null, "", "/energy"); window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } })); return; } const t = path.find((n) => n.dataset && n.dataset.tab); if (t) { this._tab = t.dataset.tab; this._renderHist(); return; }
       if (path.find((n) => n.dataset && n.dataset.fold === "hist")) { this._histOpen = !this._histOpen; this._root.querySelector(".hc").classList.toggle("open", this._histOpen); if (this._histOpen) this._renderHist(); } });
     this._sig = "";
   }
