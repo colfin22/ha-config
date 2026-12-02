@@ -38,10 +38,10 @@ const SECTIONS = [
       { p: "calendar-month", n: "Calendar", i: "mdi:calendar", hidden: true } ] },
   // his 25-11: Map section renamed House = Map (3D) + Rooms; People deleted; Night sky moved to More; Rooms section deleted
   { id: "house", dash: "house-map", tabs: [
-      { p: "floorplan", n: "Floorplan", i: "mdi:floor-plan" },   // address stays /house-map/floorplan (his 25-11 "you can use floorplan")
       { p: "rooms", n: "Rooms", i: "mdi:sofa" },
       { p: "calendar", n: "Calendar", i: "mdi:calendar", v2: true },   // his 26-11: Household gets Calendar + To-do
       { p: "todo", n: "To-do", i: "mdi:format-list-checkbox", v2: true, url: "/todo" },
+      { p: "floorplan", n: "Floorplan", i: "mdi:floor-plan" },   // address stays /house-map/floorplan (his 25-11 "you can use floorplan")   // his 02-12: Floorplan moved last (Rooms · Calendar · To-do · Floorplan)
       ...["kitchen", "sitting-room", "colm-bedroom", "cian-bedroom", "aoife-bedroom", "office"].map((p) => ({ p, n: p, hidden: true, parent: "rooms" })) ] },
   { id: "energy", dash: "house-energy", tabs: [   // his 25-11: Heating first; solar page address /house-energy/solar
       { p: "climate", n: "Heating", i: "mdi:radiator" },

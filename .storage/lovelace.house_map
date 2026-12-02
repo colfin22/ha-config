@@ -9,6 +9,99 @@
       },
       "views": [
         {
+          "title": "Rooms",
+          "path": "rooms",
+          "icon": "mdi:sofa",
+          "type": "sections",
+          "max_columns": 3,
+          "sections": [
+            {
+              "type": "grid",
+              "column_span": 3,
+              "cards": [
+                {
+                  "type": "custom:oaks-rooms-card",
+                  "grid_options": {
+                    "columns": "full"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Calendar",
+          "path": "calendar",
+          "icon": "mdi:calendar",
+          "type": "panel",
+          "cards": [
+            {
+              "type": "custom:calendar-card-pro",
+              "view": "month",
+              "first_day_of_week": "monday",
+              "time_24h": true,
+              "allow_event_edit": false,
+              "allow_event_delete": false,
+              "toolbar": {
+                "show": true,
+                "navigation": true,
+                "add_event": true,
+                "view_switcher": true,
+                "view_switcher_layouts": [
+                  "list",
+                  "month"
+                ],
+                "refresh": true,
+                "search": false
+              },
+              "entities": [
+                {
+                  "entity": "calendar.home_assistant_family_planner",
+                  "label": "Family",
+                  "color": "var(--cyan-color)",
+                  "accent_color": "var(--cyan-color)"
+                },
+                {
+                  "entity": "calendar.elphin_community_college",
+                  "label": "School",
+                  "color": "#43A047",
+                  "accent_color": "#43A047"
+                },
+                {
+                  "entity": "calendar.irish_holidays",
+                  "label": "Holidays",
+                  "color": "var(--light-blue-color)",
+                  "accent_color": "var(--light-blue-color)"
+                },
+                {
+                  "entity": "calendar.panda_waste",
+                  "label": "Bins",
+                  "color": "var(--lime-color)",
+                  "accent_color": "var(--lime-color)"
+                },
+                {
+                  "entity": "calendar.airtrail_10_0_0_221_3000_flights",
+                  "label": "Flights",
+                  "color": "#4269D0",
+                  "accent_color": "#4269D0"
+                },
+                {
+                  "entity": "calendar.contact_birthdays",
+                  "label": "Birthdays",
+                  "color": "#E9D859",
+                  "accent_color": "#E9D859"
+                },
+                {
+                  "entity": "calendar.clocks_moon",
+                  "label": "Clocks & Moon",
+                  "color": "#3C4352",
+                  "accent_color": "#3C4352"
+                }
+              ]
+            }
+          ]
+        },
+        {
           "title": "Map",
           "path": "floorplan",
           "icon": "mdi:floor-plan",
@@ -48,27 +141,6 @@
                     "columns": "full"
                   },
                   "dashboard": "house-map"
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "title": "Rooms",
-          "path": "rooms",
-          "icon": "mdi:sofa",
-          "type": "sections",
-          "max_columns": 3,
-          "sections": [
-            {
-              "type": "grid",
-              "column_span": 3,
-              "cards": [
-                {
-                  "type": "custom:oaks-rooms-card",
-                  "grid_options": {
-                    "columns": "full"
-                  }
                 }
               ]
             }
