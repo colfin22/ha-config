@@ -10,7 +10,7 @@
  *   alarms:  [{entity, name, plan: house|shed (outline on the plan), modes:[disarmed, armed_away, armed_night], labels:{disarmed:'Disarmed', ...}}]
  *   sensors: [{entity, name, kind: door|win|mot, battery, tamper, alarm, modes:[armed_away, ...]}]
  */
-const SC_VERSION = "8";
+const SC_VERSION = "9";
 const SC_PLAN = `<svg viewBox="0 0 760 560" class="plan"><text class="fl" x="30" y="22">GROUND</text><text class="fl" x="330" y="22">FIRST</text><text class="fl" x="630" y="22">YARD</text><polygon class="room mot" data-m="binary_sensor.sitting_room_presence_occupancy" points="30.0,72.0 84.4,72.0 84.4,41.4 176.2,41.4 176.2,72.0 206.8,72.0 206.8,196.1 159.2,243.7 30.0,243.7"/>
 <text class="rl" x="118.4" y="142.6">Sitting Room</text>
 <polygon class="room mot" data-m="binary_sensor.hallway_motion_sensor_occupancy" points="206.8,72.0 274.8,72.0 274.8,243.7 221.8,243.7 201.4,264.1 201.4,281.1 30.0,281.1 30.0,243.7 159.2,243.7 206.8,196.1"/>
@@ -203,6 +203,7 @@ h3 .r{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:400}
 .ph .ti{margin-top:6px;padding:8px 10px}.ph .ti .st{width:6px;height:28px}.ph .ti .n{font-size:13.5px}
 .g2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 6px}
 .ah{display:flex;align-items:center;padding:12px 14px 4px}.ah .t{font-size:12px;letter-spacing:.08em;color:var(--sc-sec);font-weight:600;text-transform:uppercase}
+@container (min-width:1151px){.actc{display:flex;flex-direction:column}.actc .acts{flex:1 1 0;min-height:0;max-height:none;contain:size;scrollbar-width:none}.actc .acts::-webkit-scrollbar{display:none}}
 .ph .filters{padding:4px 14px 6px;margin:0}.ph .acts{max-height:none;padding:0}
 .ph .act{padding:8px 14px;font-size:13px;grid-template-columns:10px 1fr auto;gap:9px}.ph .act .d{width:8px;height:8px;margin-top:6px}
 .ph .act.trig{margin:4px 8px}
