@@ -4,7 +4,7 @@
  * The heating status line is shown VERBATIM (his vocabulary). Today's plan uses his Node-RED Household-page settings, copied into
  * the config (schedule: …) — the card can't read Node-RED, so if he changes them there, update the config too.
  */
-const CL_VERSION = "20";
+const CL_VERSION = "21";
 const CL_PLAN = `<svg viewBox="0 0 760 560" class="plan"><text class="fl" x="30" y="22">GROUND</text><text class="fl" x="330" y="22">FIRST</text><text class="fl" x="630" y="22">YARD</text><polygon class="room mot" data-m="binary_sensor.sitting_room_presence_occupancy" points="30.0,72.0 84.4,72.0 84.4,41.4 176.2,41.4 176.2,72.0 206.8,72.0 206.8,196.1 159.2,243.7 30.0,243.7"/>
 <text class="rl" x="118.4" y="142.6">Sitting Room</text>
 <polygon class="room mot" data-m="binary_sensor.hallway_motion_sensor_occupancy" points="206.8,72.0 274.8,72.0 274.8,243.7 221.8,243.7 201.4,264.1 201.4,281.1 30.0,281.1 30.0,243.7 159.2,243.7 206.8,196.1"/>
@@ -167,7 +167,7 @@ ha-card#w{overflow:hidden;color:var(--k-ink);container-type:inline-size}
 .ph .hchips{margin:8px 0 0;justify-content:flex-start;gap:6px}
 .ph .hchip{font-size:11.5px;padding:2px 9px}
 /* desktop = Alarm grid: Heating now | Rooms (Ground + First, Alarm map scale) | Activity (wider); bottom row Last 24 h | Today's plan | Heating hours */
-.dk .g3{display:grid;grid-template-columns:330px minmax(0,1fr) 480px}
+.dk .g3{display:grid;grid-template-columns:420px minmax(0,1fr) 480px}
 .dk .sec{padding:18px 20px;min-width:0}.dk .vd{border-right:1px solid var(--k-bd)}
 .dk .brow{border-top:1px solid var(--k-bd);padding:16px 20px}.dk .groups3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px}.dk .groups3>div{min-width:0}
 .dk .cnow .now{flex-direction:column;gap:14px;text-align:center}
