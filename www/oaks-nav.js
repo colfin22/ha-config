@@ -1,3 +1,4 @@
+// oaks-nav v35 = v34 + weather warning: desktop = colour band behind the banner, text centred; phone = full-width strip on Home only (his to-do 02-12)
 // oaks-nav v34 = v33 + Home v2 bar (gated by V2 / V2_LIVE, his 26-11)
 /* oaks-nav.js — banner + section tabs for the 6-section layout (mock ha-sidebar-mock-v2, accepted 25-11-2026).
  * Loaded as a Lovelace resource. On the dashboards listed in SECTIONS it draws, above the page:
@@ -23,9 +24,13 @@ const ALIASES = { cctv: "house-security/cctv", security: "house-security/alarm",
   floorplan: "house-map/floorplan", map: "house-map/floorplan", sky: "house-sky/sky", network: "house-infra/network" };
 // addresses that moved between the new dashboards
 const MOVED = { "house-security/security": "house-security/cctv", "house-energy/power": "house-energy/solar", "house-energy/energy": "house-energy/solar", "house-map/map": "house-map/floorplan", "house-map/sky": "house-sky/sky",
+  "smart-home/weather-detail": "house-weather/current", "smart-home/weather-forecast": "house-weather/forecast",
   "house-rooms": "house-map/rooms", "house-rooms/rooms": "house-map/rooms", "house-rooms/climate": "house-energy/climate",
   ...Object.fromEntries(["kitchen", "sitting-room", "colm-bedroom", "cian-bedroom", "aoife-bedroom", "office"].map((r) => ["house-rooms/" + r, "house-map/" + r])) };
 const SECTIONS = [
+  { id: "weather", dash: "house-weather", tabs: [
+      { p: "current", n: "Current", i: "mdi:weather-partly-cloudy" },
+      { p: "forecast", n: "Forecast", i: "mdi:calendar-week" } ] },
   { id: "home", dash: HOME_DASH, tabs: [
       { p: "home", n: "Home", i: "mdi:home" },
       { p: "weather-detail", n: "Weather", i: "mdi:weather-cloudy", hidden: true },
@@ -34,7 +39,7 @@ const SECTIONS = [
   { id: "house", dash: "house-map", tabs: [
       { p: "floorplan", n: "Floorplan", i: "mdi:floor-plan" },   // address stays /house-map/floorplan (his 25-11 "you can use floorplan")
       { p: "rooms", n: "Rooms", i: "mdi:sofa" },
-      { p: "calendar", n: "Calendar", i: "mdi:calendar", v2: true, url: "/calendar" },   // his 26-11: Household gets Calendar + To-do
+      { p: "calendar", n: "Calendar", i: "mdi:calendar", v2: true },   // his 26-11: Household gets Calendar + To-do
       { p: "todo", n: "To-do", i: "mdi:format-list-checkbox", v2: true, url: "/todo" },
       ...["kitchen", "sitting-room", "colm-bedroom", "cian-bedroom", "aoife-bedroom", "office"].map((p) => ({ p, n: p, hidden: true, parent: "rooms" })) ] },
   { id: "energy", dash: "house-energy", tabs: [   // his 25-11: Heating first; solar page address /house-energy/solar
@@ -88,6 +93,17 @@ const CSS = `
 .wxw[hidden]{display:none}.wxw ha-icon{--mdc-icon-size:18px;flex:none}.wxw .wt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.wxw .go{flex:none;font-weight:500;opacity:.8}
 .wxw.orange{background:#ff8c1a;color:#2b1300}.wxw.red{background:#d32f2f;color:#fff}
 :host(.phone) .wxw{margin-top:4px;padding:6px 10px;font-size:12px}
+/* v35 desktop: the warning colour fills the band behind the banner, text centred in the gap between the pill groups */
+.btop.wx{transition:none} .btop.wx.yellow{background:#ffd23f} .btop.wx.orange{background:#ff8c1a} .btop.wx.red{background:#d32f2f}
+:host(.v2all:not(.phone)) .btop.wx{padding:9px 0 5px}
+.wxc{display:none}
+:host(:not(.phone)) .btop.wx .wxc{display:flex;align-items:center;justify-content:center;gap:8px;min-width:0;height:100%;padding:0 12px;font-size:13.5px;text-decoration:none;cursor:pointer;color:#2b2100}
+.btop.wx.orange .wxc{color:#2b1300} .btop.wx.red .wxc{color:#fff}
+.wxc ha-icon{--mdc-icon-size:18px;flex:none} .wxc .wt{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .wxc .go{flex:none;font-weight:500;opacity:.8;margin-left:6px}
+:host(:not(.phone)) .btop.wx .sp{display:flex;justify-content:center;flex:1 1 0!important;min-width:220px!important;overflow:hidden}
+:host(:not(.phone)) .wxw{display:none!important}
+/* v35 phone: a plain full-width strip (no card corners), Home only */
+:host(.phone) .wxw{margin:8px 0 0;border-radius:0;padding:8px 14px;font-size:12.5px;width:auto!important}
 .banner{margin:0 auto;background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:12px;padding:10px 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;box-sizing:border-box}
 .chip{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border:1px solid var(--divider-color);border-radius:999px;background:var(--secondary-background-color);color:var(--secondary-text-color);font-size:13px;white-space:nowrap;cursor:pointer;text-decoration:none}
 .chip b{color:var(--primary-text-color);font-weight:500}
@@ -117,6 +133,7 @@ const CSS = `
 :host(.v2home.phone) .btop{padding:8px 0 0}
 :host(.v2home.phone) .banner .sp, :host(.v2home.phone) .banner .sp ~ *{display:none!important}
 :host(.v2home) .banner{width:auto!important;margin:0 24px;background:transparent;border:0;border-radius:0;box-shadow:none;padding:4px 0;justify-content:flex-start} :host(.v2home) .banner .sp{flex:1 1 auto!important;min-width:24px}
+:host(.phone) .wrap{padding-top:var(--safe-area-inset-top,0px)}
 :host(.phone) .banner{display:grid;grid-template-columns:repeat(4,1fr);grid-auto-rows:1fr;gap:4px;padding:6px;align-items:stretch}
 :host(.phone) .wi{display:inline-block;--mdc-icon-size:15px;margin-left:3px;vertical-align:-2px;color:var(--secondary-text-color)}
 :host(.phone) .sp{display:none}
@@ -171,7 +188,7 @@ class OaksNav extends HTMLElement {
   }
   _ha() { return document.querySelector("home-assistant"); }
   _root() { if (!this._hr || !this._hr.isConnected) this._hr = deep(document, "hui-root"); if (this._hr) return this._hr;
-    if (window.innerWidth > PHONE_MAX && /^\/(todo|calendar)(\/|$)/.test(location.pathname)) return deep(document, location.pathname.startsWith("/todo") ? "ha-panel-todo" : "ha-panel-calendar");
+    if (/^\/todo(\/|$)/.test(location.pathname) || (window.innerWidth > PHONE_MAX && /^\/calendar(\/|$)/.test(location.pathname))) return deep(document, location.pathname.startsWith("/todo") ? "ha-panel-todo" : "ha-panel-calendar");
     return null; }
   _where() {
     const seg = location.pathname.split("/").filter(Boolean); if (seg[0] === "todo") { seg[0] = "house-map"; seg[1] = "todo"; } else if (seg[0] === "calendar") { seg[0] = "house-map"; seg[1] = "calendar"; }
@@ -214,10 +231,11 @@ class OaksNav extends HTMLElement {
     const h = this.classList.contains("folded") && this._fullH ? this._fullH : Math.ceil(this.getBoundingClientRect().height);
     if (!this.classList.contains("folded")) this._fullH = h;
     // kiosk-mode pins #view padding-top with !important but adds --view-container-padding-top to it
-    if (v && v.style.getPropertyValue("--view-container-padding-top") !== h + "px") v.style.setProperty("--view-container-padding-top", h + "px");
+    const hv = h - (this.classList.contains("phone") ? (parseFloat(getComputedStyle(this._q(".wrap")).paddingTop) || 0) : 0);   // HA already leaves the status-bar room itself
+    if (v && v.style.getPropertyValue("--view-container-padding-top") !== hv + "px") v.style.setProperty("--view-container-padding-top", hv + "px");
     PRIME_H = h; try { primePage(); } catch (e) {}
     this._v = v;
-    if (r.tagName !== "HUI-ROOT") { if (this._pp && this._pp !== r) this._unpad(); this._pp = r; { const fr = r.shadowRoot && r.shadowRoot.querySelector("ha-two-pane-top-app-bar-fixed, ha-top-app-bar-fixed"); if (fr && fr.style.height !== "100%") fr.style.height = "100%"; const fc = r.shadowRoot && r.shadowRoot.querySelector("ha-full-calendar"), fh = "calc(100vh - var(--header-height, 56px) - " + h + "px)"; if (fc && fc.style.height !== fh) fc.style.height = fh; } if (r.dataset.oaksPad !== String(h)) { r.dataset.oaksPad = h; Object.assign(r.style, { display: "block", position: "relative", top: h + "px", height: "calc(100% - " + h + "px)", transform: "translateZ(0)" });  } } else if (this._pp) this._unpad();
+    if (r.tagName !== "HUI-ROOT") { if (this._pp && this._pp !== r) this._unpad(); this._pp = r; if (phone) { const fbE = document.querySelector("oaks-fbar"); panelPad(fbE ? Math.ceil(fbE.getBoundingClientRect().height) + 24 : 0); } { const fr = r.shadowRoot && r.shadowRoot.querySelector("ha-two-pane-top-app-bar-fixed, ha-top-app-bar-fixed"); if (fr && fr.style.height !== "100%") fr.style.height = "100%"; const fc = r.shadowRoot && r.shadowRoot.querySelector("ha-full-calendar"), fh = "calc(100vh - var(--header-height, 56px) - " + h + "px)"; if (fc && fc.style.height !== fh) fc.style.height = fh; } if (r.dataset.oaksPad !== String(hv)) { r.dataset.oaksPad = hv; Object.assign(r.style, { display: "block", position: "relative", top: hv + "px", height: "calc(100% - " + hv + "px)", transform: "translateZ(0)" });  } } else if (this._pp) this._unpad();
     if (v) { const pb = this.classList.contains("fb") ? Math.ceil(document.querySelector("oaks-fbar").getBoundingClientRect().height) + 24 + "px" : ""; if (v.style.paddingBottom !== pb) v.style.paddingBottom = pb; }
     if (w.sec.inner) this._driveInner(w.sec);
   }
@@ -246,22 +264,30 @@ class OaksNav extends HTMLElement {
       c(armedDot(BANNER.house), "House", al(BANNER.house), url("security", "alarm"), "", st(BANNER.house) === "triggered" ? "alert" : "", "", "mdi:shield-home") +
       c(armedDot(BANNER.shed), "Shed", al(BANNER.shed), url("security", "alarm"), "", st(BANNER.shed) === "triggered" ? "alert" : "", "", "mdi:warehouse") +
       c("var(--secondary-text-color)", "Outside", (wx && wx.attributes.temperature != null ? wx.attributes.temperature + " °C" : "–"), url("home", "weather-detail"), cond ? cond[0].toUpperCase() + cond.slice(1) : "", "", wx && (WX_ICON[wx.state] || "mdi:weather-cloudy")) +
-      `<span class="sp"></span>` +
+      `<span class="sp"><a class="wxc"></a></span>` +
       c("var(--state-active-color,var(--warning-color))", "Solar", kw(num(BANNER.solar)), url("energy", "solar"), "", "en", "", "mdi:solar-power") +
       c("var(--primary-color)", "House", kw(num(BANNER.load)), url("energy", "solar"), "", "en", "", "mdi:home-lightning-bolt") +
       c(soc < 25 ? "var(--warning-color)" : "var(--success-color)", "Battery", soc + " %", url("energy", "solar"), "", "en", "", "mdi:battery-" + (soc >= 95 ? "high" : soc < 10 ? "outline" : Math.floor(soc / 10) * 10)) +
       c("var(--info-color)", "Grid", (exp > imp ? "export " + kw(exp) : "import " + kw(imp)), url("energy", "solar"), "", "en", "", "mdi:transmission-tower");
     // banner width = your 3-column card width on every page (phone: full width)
     const b = this._q(".banner"); b.style.width = phone ? "" : Math.min(this.getBoundingClientRect().width - 32, COL_MAX) + "px";
-    // Met Eireann warning strip under the banner, only while a warning is active (his 25-11 mock -> "make it live")
-    { const ww = this._q(".wxw"), lv = st("sensor.met_eireann_warning_level"), hl = st("sensor.met_eireann_warning_headline"), ex = st("sensor.met_eireann_warning_expiry");
-      const on = /^(yellow|orange|red)$/i.test(lv); ww.hidden = !on;
+    // Met Eireann warning (his 25-11 mock -> live; v35 his to-do 02-12: desktop = colour behind the banner + text centred, phone = full-width strip on Home only)
+    { const ww = this._q(".wxw"), bt = this._q(".btop"), lv = st("sensor.met_eireann_warning_level"), hl = st("sensor.met_eireann_warning_headline"), ex = st("sensor.met_eireann_warning_expiry");
+      const on = /^(yellow|orange|red)$/i.test(lv), lvl = on ? lv.toLowerCase() : "";
+      const deskOn = on && !phone, phoneOn = on && phone && w.sec.id === "home";
+      bt.className = "btop" + (deskOn ? " wx " + lvl : "");
+      ww.hidden = !phoneOn;
       if (on) { const m = /-\s*(.+?)\s+for\s+(.+)$/i.exec(hl) || [], kind = (m[1] || "Weather warning"), areas = (m[2] || "").split(/\s*,\s*/).filter(Boolean);
         const d = new Date(ex), now = new Date(), t = d.toTimeString().slice(0, 5), dd = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
         const day = isNaN(d) ? "" : dd(d) === dd(now) ? "today" : dd(d) - dd(now) === 864e5 ? "tomorrow" : String(d.getDate()).padStart(2, "0") + "-" + String(d.getMonth() + 1).padStart(2, "0");
-        const where = areas.length ? (phone ? "" : " · " + areas[0] + (areas.length > 1 ? " + " + (areas.length - 1) + " more" : "")) : "";
-        ww.className = "wxw " + lv.toLowerCase(); ww.dataset.go = url("home", "weather-detail"); ww.href = ww.dataset.go; ww.style.width = b.style.width;
-        ww.innerHTML = `<ha-icon icon="mdi:alert"></ha-icon><span class="wt"><b>${esc(lv[0].toUpperCase() + lv.slice(1).toLowerCase())} ${esc(kind.toLowerCase())}</b>${esc(where)}${day ? " · until " + t + " " + day : ""}</span><span class="go">Details ›</span>`; } }
+        const where = "";   // v35: counties dropped (desktop band has room for kind + time only); full headline in the tooltip
+        const go = url("home", "weather-detail");
+        const html = `<ha-icon icon="mdi:alert"></ha-icon><span class="wt"><b>${esc(lv[0].toUpperCase() + lv.slice(1).toLowerCase())} ${esc(kind.toLowerCase())}</b>${esc(where)}${day ? " · until " + t + " " + day : ""}</span><span class="go">Details ›</span>`;
+        if (phoneOn) { ww.className = "wxw " + lvl; ww.dataset.go = go; ww.href = go; ww.innerHTML = html; }
+        if (deskOn) { const wc = this._q(".wxc"); wc.dataset.go = go; wc.href = go; wc.title = hl + " (tap for details)"; wc.innerHTML = html.replace("Details ›", "›"); } }
+      // Home v2 places its text at a fixed banner height: tell it how much the phone strip adds
+      const wxh = phoneOn ? Math.ceil(ww.getBoundingClientRect().height) + 8 : 0;
+      if (String(wxh) !== this.dataset.wxh) { this.dataset.wxh = wxh; requestAnimationFrame(() => window.dispatchEvent(new Event("resize"))); } }
     // tabs
     const vis = w.sec.tabs.filter((t) => !t.hidden && (V2() || !t.v2));   // Household Calendar / To-do only in V2
     const cur = w.sec.tabs.find((t) => t.p === w.view);
@@ -354,7 +380,7 @@ customElements.define("oaks-rooms-card", OaksRoomsCard);
  * Each line = a sidebar name as HA shows it (or its web address); "---" = divider.
  * HA's own list is hidden and these entries are drawn in its place (same HA list items, so collapse/drawer/selection work as normal).
  * If the lists can't be read, HA's normal sidebar is left alone. */
-const SB_SECTIONS = { home: "smart-home", house: "house-map", household: "house-map", map: "house-map", energy: "house-energy", security: "house-security", infrastructure: "house-infra" };
+const SB_SECTIONS = { weather: "house-weather", home: "smart-home", house: "house-map", household: "house-map", map: "house-map", energy: "house-energy", security: "house-security", infrastructure: "house-infra" };
 const SB_DEF_ICON = { calendar: "mdi:calendar", light: "mdi:lamps", todo: "mdi:clipboard-list", history: "mdi:chart-box", logbook: "mdi:format-list-bulleted-type",
   energy: "mdi:lightning-bolt", map: "mdi:tooltip-account", "media-browser": "mdi:play-box-multiple", config: "mdi:cog" };
 const SB = { lists: (() => { try { return JSON.parse(localStorage.getItem("oaks_sidebar_lists") || "null"); } catch (e) { return null; } })(), loaded: 0, sig: "" };
