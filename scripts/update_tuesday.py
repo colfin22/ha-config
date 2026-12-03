@@ -37,6 +37,7 @@ PVE_API = {**_HOSTS["pve_api"], "token": PVE_TOKEN}
 TRUENAS = {**_HOSTS["truenas"], "token": TRUENAS_TOKEN}
 FRIGATE = _HOSTS["frigate"]
 IMMICH = _HOSTS["immich"]
+HOMELABLE = _HOSTS.get("homelable")  # optional: {"host": ..., "port": ...}
 HA_HOST = _HOSTS["ha_host"]
 MIKROTIK_DEVICES = _HOSTS["mikrotik_devices"]
 SSH_HOSTS = _HOSTS["ssh_hosts"]
@@ -263,6 +264,24 @@ def collect_immich():
     }
 
 
+def collect_homelable():
+    """Homelable (Pouzor/homelable): installed version from its served VERSION file vs latest GitHub release."""
+    if not HOMELABLE:
+        return {"status": "skipped"}
+    log("Homelable version check...")
+    current = (http_get_text(f"http://{HOMELABLE['host']}:{HOMELABLE['port']}/VERSION") or "").strip() or "Unknown"
+    latest_tag, release_url = github_latest_release("Pouzor/homelable")
+    lat_clean = re.sub(r"^v", "", str(latest_tag or ""))
+    cur_clean = re.sub(r"^v", "", current)
+    return {
+        "status": "error" if current == "Unknown" else "ok",
+        "current_version": current,
+        "latest_version": lat_clean or "Unknown",
+        "update_available": bool(lat_clean and current != "Unknown" and lat_clean != cur_clean),
+        "release_notes_url": release_url or "https://github.com/Pouzor/homelable/releases",
+    }
+
+
 def ssh_mikrotik(user, ip, cmd, timeout=15):
     """Run a RouterOS SSH command, stripping pq-warning lines."""
     out, ok = ssh_run(user, ip, cmd, timeout=timeout)
@@ -485,7 +504,8 @@ def pkg_pills(pkgs, limit=15):
     return f'<div class="pkg-list">{pills}</div>'
 
 
-def generate_report(ssh_results, truenas, frigate, immich, mikrotik, ha):
+def generate_report(ssh_results, truenas, frigate, immich, mikrotik, ha, homelable=None):
+    homelable = homelable or {"status": "skipped"}
     now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=1)))
     date_str = now.strftime("%A %-d %B %Y, %H:%M IST")
 
@@ -507,6 +527,9 @@ def generate_report(ssh_results, truenas, frigate, immich, mikrotik, ha):
         hosts_with_updates += 1
         total_updates += 1
     if immich.get("update_available"):
+        hosts_with_updates += 1
+        total_updates += 1
+    if homelable.get("update_available"):
         hosts_with_updates += 1
         total_updates += 1
     if ha.get("update_available"):
@@ -621,7 +644,16 @@ def generate_report(ssh_results, truenas, frigate, immich, mikrotik, ha):
         detail = f'<span class="version">{immich["current_version"]}</span> → <strong>{immich["latest_version"]}</strong> · <a class="update-link" href="{immich["release_notes_url"]}" target="_blank">Release notes ↗</a>' if upd else f'<span class="version">{immich["current_version"]}</span> · <span class="status-ok">Latest</span>'
         im_row = f'<tr><td><strong>Immich</strong><br><span class="version">{IM_HOST}</span></td><td>{badge(upd)}</td><td>{detail}</td></tr>'
 
-    apps_section = make_section("Applications", fr_row + im_row, "🐳")
+    # ── Homelable ──────────────────────────────────────────────────────────
+    hl_row = ""
+    if homelable["status"] == "error":
+        hl_row = f'<tr><td><strong>Homelable</strong><br><span class="version">{HOMELABLE["host"]}</span></td><td>{err_badge()}</td><td class="status-err">VERSION not readable</td></tr>'
+    elif homelable["status"] == "ok":
+        upd = homelable["update_available"]
+        detail = f'<span class="version">{homelable["current_version"]}</span> → <strong>{homelable["latest_version"]}</strong> · <a class="update-link" href="{homelable["release_notes_url"]}" target="_blank">Release notes ↗</a>' if upd else f'<span class="version">{homelable["current_version"]}</span> · <span class="status-ok">Latest</span>'
+        hl_row = f'<tr><td><strong>Homelable</strong><br><span class="version">{HOMELABLE["host"]}</span></td><td>{badge(upd)}</td><td>{detail}</td></tr>'
+
+    apps_section = make_section("Applications", fr_row + im_row + hl_row, "🐳")
 
     # ── MikroTik ────────────────────────────────────────────────────────────
     mk_rows = ""
@@ -697,12 +729,13 @@ def main():
     truenas = collect_truenas()
     frigate = collect_frigate()
     immich = collect_immich()
+    homelable = collect_homelable()
     mikrotik = collect_mikrotik()
     ha = collect_homeassistant()
 
     print("", flush=True)
     print("Generating HTML report...", flush=True)
-    html = generate_report(ssh_results, truenas, frigate, immich, mikrotik, ha)
+    html = generate_report(ssh_results, truenas, frigate, immich, mikrotik, ha, homelable)
 
     with open(OUTPUT_FILE, "w") as f:
         f.write(html)
