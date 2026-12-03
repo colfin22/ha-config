@@ -1048,7 +1048,6 @@ const OT_CSS = OB_CSS + `
 .w{container-type:inline-size}
 .tc{background:var(--ob-card);border:1px solid var(--ob-bd);border-radius:var(--ha-card-border-radius,12px);overflow:hidden;color:var(--ob-ink)}
 .tc .hero{border:0;border-bottom:1px solid var(--ob-bd);border-radius:0}
-.chip.sel{border-color:var(--ob-cy)}
 .body{display:grid;grid-template-columns:320px minmax(0,1fr);height:max(460px,calc(100vh - 246px))}
 .lists{border-right:1px solid var(--ob-bd);padding:18px 14px;overflow:auto}
 h3{margin:0 0 12px;font-size:12px;letter-spacing:.08em;color:var(--ob-sec);font-weight:600;text-transform:uppercase;display:flex;align-items:center;gap:8px}
@@ -1086,7 +1085,8 @@ h3 .r{margin-left:auto;letter-spacing:0;text-transform:none;font-weight:400}
 .ed textarea{min-height:60px;resize:vertical}
 .ed .bt{display:flex;gap:8px;margin-top:12px}.ed .bt button{border-radius:8px;padding:7px 14px;font:inherit;cursor:pointer;border:1px solid var(--ob-bd);background:var(--ob-card);color:var(--ob-ink)}
 .ed .bt .sv{border-color:var(--ob-cy)}.ed .bt .dl{margin-left:auto;color:var(--ob-rd);border-color:rgba(255,90,90,.5)}
-.chip{cursor:pointer}
+.pk{display:none;position:relative;align-items:center;gap:6px;cursor:pointer;color:var(--ob-ink);border:1px solid var(--ob-bd);border-radius:999px;padding:3px 10px 3px 12px;text-transform:none;letter-spacing:0;font-size:14px;font-weight:500}
+.pk .cv{color:var(--ob-cy);font-size:11px}.pk select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:16px;border:0}
 .nlb{display:flex;align-items:center;gap:12px;padding:10px;margin-top:6px;border-radius:10px;cursor:pointer;color:var(--ob-sec);border-top:1px solid var(--ob-bd)}
 .nlb:hover{background:var(--ob-deep);color:var(--ob-cy)}.nlb b{font-size:20px;font-weight:400;width:22px;text-align:center}
 .dlb{background:none;border:1px solid rgba(255,90,90,.5);color:var(--ob-rd);border-radius:999px;padding:2px 10px;font:inherit;font-size:12px;cursor:pointer;text-transform:none;letter-spacing:0;white-space:nowrap}
@@ -1103,7 +1103,7 @@ h3 .r{margin-left:auto;letter-spacing:0;text-transform:none;font-weight:400}
 .nl-f .mk{background:var(--ob-cy);color:#05070c;border-color:var(--ob-cy);font-weight:500}:host(.lt) .nl-f .mk{color:#fff}
 @container (max-width:900px){
  .body{display:block;height:auto}.lists{display:none}.nlp{display:inline-block}
- .items{padding:14px 12px}.hd{display:none}.x{opacity:.55}
+ .items{padding:14px 12px}.nm{display:none}.pk{display:inline-flex}.hd{display:none}.x{opacity:.55}
 }`;
 class OaksTodoCard extends HTMLElement {
   setConfig(c) { this._c = c || {}; }
@@ -1117,6 +1117,7 @@ class OaksTodoCard extends HTMLElement {
       this._r.innerHTML = `<style>${OT_CSS}</style><div class="w"><div class="tc"><div class="hero"></div><div class="body"><div class="lists"><h3>Lists</h3><div class="ll"></div><div class="nlb" data-act="newlist"><b>+</b>New list</div></div>
         <div class="items"><div class="dl-f" hidden><div class="q"></div><div class="row"><button class="go" data-act="dllist">Delete list</button><button data-act="dlcancel">Cancel</button></div></div><div class="nl-f" hidden><label>New list</label><div class="row"><input placeholder="List name" enterkeyhint="done"><button class="mk" data-act="mklist">Create</button><button data-act="nlcancel">Cancel</button></div></div><h3 class="ih"></h3><div class="add"><input enterkeyhint="done"><button>Add</button></div><div class="err" hidden></div><div class="il"></div></div></div></div></div>`;
       this._r.addEventListener("click", (e) => this._click(e));
+      this._r.addEventListener("change", (e) => { if (e.target.matches(".pk select")) this._pick(e.target.value); });
       this._r.querySelector(".add input").addEventListener("keydown", (e) => { if (e.key === "Enter") this._add(); });
       this._r.querySelector(".nl-f input").addEventListener("keydown", (e) => { if (e.key === "Enter") this._mkList(); if (e.key === "Escape") this._nlShow(false); });
       this._r.querySelector(".add button").addEventListener("click", () => this._add());
@@ -1159,10 +1160,10 @@ class OaksTodoCard extends HTMLElement {
       ht: n ? `${n} open item${n === 1 ? "" : "s"} in ${open.length} list${open.length === 1 ? "" : "s"}` : "All lists done",
       hs: byC.join(" · "), hsPh: obFit(byC, " · ", 40) || undefined,
       chips: lists.map((l) => [l.c ? "am" : "", l.n, String(l.c)]) }, "todo");
-    r.querySelectorAll(".hero .chip").forEach((c, i) => { c.dataset.sel = lists[i].id; c.classList.toggle("sel", lists[i].id === this._sel); });
+    this._ls = lists;
     if (this._want) { const hit = lists.find((l) => !this._known.has(l.id)); if (hit) { this._want = null; this._pick(hit.id); } }
     const sig = JSON.stringify([lists, this._sel]);
-    if (this._lsig !== sig) { this._lsig = sig; const ll = r.querySelector(".ll");
+    if (this._lsig !== sig) { const re = this._lsig != null; this._lsig = sig; if (re) this._drawItems(); const ll = r.querySelector(".ll");
       ll.innerHTML = lists.map((l) => `<div class="lr${l.id === this._sel ? " sel" : ""}" data-sel="${esc(l.id)}"><ha-state-icon></ha-state-icon><span class="n">${esc(l.n)}</span><span class="c${l.c ? " am" : ""}">${l.c}</span></div>`).join("");
       ll.querySelectorAll("ha-state-icon").forEach((ic, i) => { ic.hass = this._h; ic.stateObj = this._h.states[lists[i].id]; }); }
     const s = this._h.states[this._sel], nm = s ? s.attributes.friendly_name || this._sel : "";
@@ -1173,7 +1174,8 @@ class OaksTodoCard extends HTMLElement {
     if (this._edit != null && r.querySelector(".ed")) return;   // don't redraw under someone typing
     const s = this._h.states[this._sel], nm = s ? s.attributes.friendly_name || this._sel : "";
     const all = this._items, act = (all || []).filter((i) => i.status !== "completed"), dn = (all || []).filter((i) => i.status === "completed");
-    r.querySelector(".ih").innerHTML = `${esc(nm)}<span class="r">${all ? `${act.length} to do · ${dn.length} done` : ""}</span><button class="nlp" data-act="newlist">+ New list</button>${this._ent(this._sel) && this._ent(this._sel).platform === "local_todo" ? `<button class="dlb" data-act="dlask">Delete list</button>` : ""}`;
+    const opts = (this._ls || []).map((l) => `<option value="${esc(l.id)}"${l.id === this._sel ? " selected" : ""}>${esc(l.n)} (${l.c})</option>`).join("");
+    r.querySelector(".ih").innerHTML = `<span class="nm">${esc(nm)}</span><span class="pk">${esc(nm)}<span class="cv">▾</span><select aria-label="Choose list">${opts}</select></span><span class="r">${all ? `${act.length} to do · ${dn.length} done` : ""}</span><button class="nlp" data-act="newlist">+ New list</button>${this._ent(this._sel) && this._ent(this._sel).platform === "local_todo" ? `<button class="dlb" data-act="dlask">Delete list</button>` : ""}`;
     const mv = this._has("move"), del = this._has("del");
     const today = obYmd(new Date());
     const row = (it) => this._edit === it.uid ? this._editor(it) : `<div class="it${it.status === "completed" ? " done" : ""}" data-uid="${esc(it.uid)}"${mv && it.status !== "completed" ? ' draggable="true"' : ""}>
