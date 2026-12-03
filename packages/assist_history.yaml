@@ -1,0 +1,14 @@
+# Assist history lookup for the House AI voice assistant (03-12-2026).
+# Called only by script.house_history. Node-RED (tab "Assist History") answers
+# with a short summary of camera visits, doorbell presses and door/window openings.
+rest_command:
+  assist_history:
+    url: !secret assist_history_url
+    method: post
+    headers:
+      x-assist-token: !secret assist_history_token
+    content_type: application/json
+    payload: >-
+      {{ {"what": what | default("both"), "hours": hours | default(24) | int(24),
+          "target": target | default("")} | to_json }}
+    timeout: 25
