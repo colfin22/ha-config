@@ -40,7 +40,7 @@ const SECTIONS = [
   { id: "house", dash: "house-map", tabs: [
       { p: "rooms", n: "Rooms", i: "mdi:sofa" },
       { p: "calendar", n: "Calendar", i: "mdi:calendar", v2: true },   // his 26-11: Household gets Calendar + To-do
-      { p: "todo", n: "To-do", i: "mdi:format-list-checkbox", v2: true, url: "/todo" },
+      { p: "todo", n: "To-do", i: "mdi:format-list-checkbox", v2: true },   // his 03-12 "build it": own To-do card at /house-map/todo (was HA's /todo page)
       { p: "floorplan", n: "Floorplan", i: "mdi:floor-plan" },   // address stays /house-map/floorplan (his 25-11 "you can use floorplan")   // his 02-12: Floorplan moved last (Rooms · Calendar · To-do · Floorplan)
       ...["kitchen", "sitting-room", "colm-bedroom", "cian-bedroom", "aoife-bedroom", "office"].map((p) => ({ p, n: p, hidden: true, parent: "rooms" })) ] },
   { id: "energy", dash: "house-energy", tabs: [   // his 25-11: Heating first; solar page address /house-energy/solar
@@ -236,7 +236,7 @@ class OaksNav extends HTMLElement {
     if (v && v.style.getPropertyValue("--view-container-padding-top") !== hv + "px") v.style.setProperty("--view-container-padding-top", hv + "px");
     PRIME_H = h; try { primePage(); } catch (e) {}
     this._v = v;
-    if (r.tagName !== "HUI-ROOT") { if (this._pp && this._pp !== r) this._unpad(); this._pp = r; if (phone) { const fbE = document.querySelector("oaks-fbar"); panelPad(fbE ? Math.ceil(fbE.getBoundingClientRect().height) + 24 : 0); } { const fr = r.shadowRoot && r.shadowRoot.querySelector("ha-two-pane-top-app-bar-fixed, ha-top-app-bar-fixed"); if (fr && fr.style.height !== "100%") fr.style.height = "100%"; const fc = r.shadowRoot && r.shadowRoot.querySelector("ha-full-calendar"), fh = "calc(100vh - var(--header-height, 56px) - " + h + "px)"; if (fc && fc.style.height !== fh) fc.style.height = fh; } if (r.dataset.oaksPad !== String(hv)) { r.dataset.oaksPad = hv; Object.assign(r.style, { display: "block", position: "relative", top: hv + "px", height: "calc(100% - " + hv + "px)", transform: "translateZ(0)" });  } } else if (this._pp) this._unpad();
+    if (r.tagName !== "HUI-ROOT") { if (this._pp && this._pp !== r) this._unpad(); this._pp = r; if (phone) { const fbE = document.querySelector("oaks-fbar"); panelPad(fbE ? Math.ceil(fbE.getBoundingClientRect().height) + 24 : 0); } { const fr = r.shadowRoot && r.shadowRoot.querySelector("ha-two-pane-top-app-bar-fixed, ha-top-app-bar-fixed"); if (fr && !fr.dataset.oaksTb && fr.style.height !== "100%") fr.style.height = "100%"; const fc = r.shadowRoot && r.shadowRoot.querySelector("ha-full-calendar"), fh = "calc(100vh - var(--header-height, 56px) - " + h + "px)"; if (fc && fc.style.height !== fh) fc.style.height = fh; } if (r.dataset.oaksPad !== String(hv)) { r.dataset.oaksPad = hv; Object.assign(r.style, { display: "block", position: "relative", top: hv + "px", height: "calc(100% - " + hv + "px)", transform: "translateZ(0)" });  } } else if (this._pp) this._unpad();
     if (v) { const pb = this.classList.contains("fb") ? Math.ceil(document.querySelector("oaks-fbar").getBoundingClientRect().height) + 24 + "px" : ""; if (v.style.paddingBottom !== pb) v.style.paddingBottom = pb; }
     if (w.sec.inner) this._driveInner(w.sec);
   }
@@ -321,6 +321,10 @@ class OaksNav extends HTMLElement {
 customElements.define("oaks-nav", OaksNav);
 
 /* Rooms overview: your room photos (same images as the Home tiles) + temperature / lights chips */
+// ---- Rooms overview (his 03-12 pick "A" from Desktop Rooms Mock): Alarm-style banner + Ground/First plan + room list.
+// Desktop: plan (Lights / Temperature / Motion) | room list; click a row or a room on the plan opens /house-map/<room>.
+// Phone (card < 900 px): banner, room list, fold-away map (folded by default) with Ground / First.
+// Light counts skip light GROUPS (attributes.entity_id) — light.kitchen / light.office were counted as extra lights.
 const ROOMS = [
   { v: "kitchen", n: "Kitchen", a: "kitchen", img: "/api/image/serve/f3d6a395b6d142180c75d66206ea77fb/512x512" },
   { v: "sitting-room", n: "Sitting Room", a: "sitting_room", img: "/api/image/serve/71dee4784c3ec84c9d06a85e37eb5515/512x512" },
@@ -329,45 +333,161 @@ const ROOMS = [
   { v: "aoife-bedroom", n: "Aoife", a: "aoife_bedroom", img: "/api/image/serve/5f84ea7ec0f15b59bcceb8cbb2149b3a/512x512" },
   { v: "office", n: "Office", a: "office", img: "/api/image/serve/ae67b6d971687053d31fa9fb19b16966/512x512" },
 ];
+// rooms drawn on the plan without a page (state only, not clickable)
+const ROOMS_EXTRA = [{ n: "Hallway", a: "hallway" }, { n: "Landing", a: "landing" }, { n: "Utility", a: "utility" }];
+// one named temperature sensor per room (hallway also holds the Netatmo + the eddi 127 sentinel — never "first found")
+const ROOMS_TEMP = { kitchen: "sensor.kitchen_temperature_temperature", hallway: "sensor.netatmo_smart_thermostat_current_temperature", landing: "sensor.landing_motion_sensor_temperature" };
+const ROOMS_INSIDE = "sensor.home_temperature";
+const ROOMS_PLAN = "<text class=\"fl\" x=\"30\" y=\"34\">GROUND</text><text class=\"fl\" x=\"330\" y=\"34\">FIRST</text><polygon class=\"room\" data-a=\"sitting_room\" points=\"30.0,72.0 84.4,72.0 84.4,41.4 176.2,41.4 176.2,72.0 206.8,72.0 206.8,196.1 159.2,243.7 30.0,243.7\"/><polygon class=\"room\" data-a=\"hallway\" points=\"206.8,72.0 274.8,72.0 274.8,243.7 221.8,243.7 201.4,264.1 201.4,281.1 30.0,281.1 30.0,243.7 159.2,243.7 206.8,196.1\"/><polygon class=\"room\" points=\"221.8,243.7 274.8,243.7 274.8,320.9 201.4,320.9 201.4,264.1\"/><polygon class=\"room\" data-a=\"kitchen\" points=\"30.0,281.1 201.4,281.1 201.4,320.9 274.8,320.9 274.8,475.9 161.2,475.9 161.2,412.0 30.0,412.0\"/><polygon class=\"room\" data-a=\"utility\" points=\"161.2,475.9 274.8,475.9 274.8,531.0 161.2,531.0\"/><line class=\"we\" x1=\"30.0\" y1=\"72.0\" x2=\"84.4\" y2=\"72.0\"/><line class=\"we\" x1=\"84.4\" y1=\"72.0\" x2=\"84.4\" y2=\"41.4\"/><line class=\"we\" x1=\"84.4\" y1=\"41.4\" x2=\"176.2\" y2=\"41.4\"/><line class=\"we\" x1=\"176.2\" y1=\"41.4\" x2=\"176.2\" y2=\"72.0\"/><line class=\"we\" x1=\"176.2\" y1=\"72.0\" x2=\"274.8\" y2=\"72.0\"/><line class=\"we\" x1=\"274.8\" y1=\"72.0\" x2=\"274.8\" y2=\"531.0\"/><line class=\"we\" x1=\"274.8\" y1=\"531.0\" x2=\"161.2\" y2=\"531.0\"/><line class=\"we\" x1=\"161.2\" y1=\"531.0\" x2=\"161.2\" y2=\"412.0\"/><line class=\"we\" x1=\"161.2\" y1=\"412.0\" x2=\"30.0\" y2=\"412.0\"/><line class=\"we\" x1=\"30.0\" y1=\"412.0\" x2=\"30.0\" y2=\"72.0\"/><line class=\"wi\" x1=\"206.8\" y1=\"72.0\" x2=\"206.8\" y2=\"196.1\"/><line class=\"wi\" x1=\"206.8\" y1=\"196.1\" x2=\"159.2\" y2=\"243.7\"/><line class=\"wi\" x1=\"30.0\" y1=\"243.7\" x2=\"159.2\" y2=\"243.7\"/><line class=\"wi\" x1=\"30.0\" y1=\"281.1\" x2=\"201.4\" y2=\"281.1\"/><line class=\"wi\" x1=\"221.8\" y1=\"243.7\" x2=\"274.8\" y2=\"243.7\"/><line class=\"wi\" x1=\"201.4\" y1=\"264.1\" x2=\"201.4\" y2=\"320.9\"/><line class=\"wi\" x1=\"201.4\" y1=\"320.9\" x2=\"274.8\" y2=\"320.9\"/><line class=\"wi\" x1=\"161.2\" y1=\"475.9\" x2=\"274.8\" y2=\"475.9\"/><line class=\"wi\" x1=\"201.4\" y1=\"264.1\" x2=\"223.2\" y2=\"242.2\"/><polygon class=\"room\" data-a=\"colm_bedroom\" points=\"330.0,72.0 384.4,72.0 384.4,41.4 476.2,41.4 476.2,72.0 473.5,72.0 473.5,176.4 448.0,201.9 425.2,201.9 425.2,166.5 330.0,166.5\"/><polygon class=\"room\" points=\"330.0,166.5 425.2,166.5 425.2,201.9 330.0,201.9\"/><polygon class=\"room\" data-a=\"aoife_bedroom\" points=\"473.5,72.0 574.8,72.0 574.8,201.9 499.0,201.9 473.5,176.4\"/><polygon class=\"room\" data-a=\"landing\" points=\"330.0,201.9 448.0,201.9 473.5,176.4 499.0,201.9 499.0,316.8 460.2,316.8 460.2,243.7 359.2,243.7 359.2,276.0 330.0,276.0\"/><polygon class=\"room\" points=\"499.0,201.9 574.8,201.9 574.8,274.6 499.0,274.6\"/><polygon class=\"room\" data-a=\"office\" points=\"499.0,274.6 574.8,274.6 574.8,412.0 481.3,412.0 481.3,350.8 499.0,350.8\"/><polygon class=\"room\" points=\"460.2,316.8 499.0,316.8 499.0,350.8 460.2,350.8\"/><polygon class=\"room\" data-a=\"cian_bedroom\" points=\"330.0,276.0 460.2,276.0 460.2,350.8 481.3,350.8 481.3,412.0 330.0,412.0\"/><line class=\"we\" x1=\"330.0\" y1=\"72.0\" x2=\"384.4\" y2=\"72.0\"/><line class=\"we\" x1=\"384.4\" y1=\"72.0\" x2=\"384.4\" y2=\"41.4\"/><line class=\"we\" x1=\"384.4\" y1=\"41.4\" x2=\"476.2\" y2=\"41.4\"/><line class=\"we\" x1=\"476.2\" y1=\"41.4\" x2=\"476.2\" y2=\"72.0\"/><line class=\"we\" x1=\"476.2\" y1=\"72.0\" x2=\"574.8\" y2=\"72.0\"/><line class=\"we\" x1=\"574.8\" y1=\"72.0\" x2=\"574.8\" y2=\"412.0\"/><line class=\"we\" x1=\"574.8\" y1=\"412.0\" x2=\"330.0\" y2=\"412.0\"/><line class=\"we\" x1=\"330.0\" y1=\"412.0\" x2=\"330.0\" y2=\"72.0\"/><line class=\"wi\" x1=\"331.2\" y1=\"166.4\" x2=\"425.1\" y2=\"166.4\"/><line class=\"wi\" x1=\"425.1\" y1=\"164.8\" x2=\"425.1\" y2=\"202.2\"/><line class=\"wi\" x1=\"330.0\" y1=\"201.9\" x2=\"448.0\" y2=\"201.9\"/><line class=\"wi\" x1=\"473.5\" y1=\"72.6\" x2=\"473.5\" y2=\"176.4\"/><line class=\"wi\" x1=\"499.0\" y1=\"201.9\" x2=\"499.0\" y2=\"350.8\"/><line class=\"wi\" x1=\"499.0\" y1=\"274.6\" x2=\"574.8\" y2=\"274.6\"/><line class=\"wi\" x1=\"460.2\" y1=\"316.8\" x2=\"499.0\" y2=\"316.8\"/><line class=\"wi\" x1=\"330.0\" y1=\"276.0\" x2=\"460.2\" y2=\"276.0\"/><line class=\"wi\" x1=\"460.2\" y1=\"276.0\" x2=\"460.2\" y2=\"350.8\"/><line class=\"wi\" x1=\"460.2\" y1=\"350.8\" x2=\"499.0\" y2=\"350.8\"/><line class=\"wi\" x1=\"481.3\" y1=\"350.8\" x2=\"481.3\" y2=\"412.0\"/><line class=\"wi\" x1=\"473.5\" y1=\"176.4\" x2=\"448.0\" y2=\"201.9\"/><line class=\"wi\" x1=\"473.5\" y1=\"176.4\" x2=\"499.0\" y2=\"201.9\"/><line class=\"wi\" x1=\"499.0\" y1=\"201.9\" x2=\"574.8\" y2=\"201.9\"/><g class=\"lb\" data-a=\"sitting_room\"><text class=\"rl\" x=\"118.4\" y=\"138.6\">Sitting Room</text><text class=\"rv\" x=\"118.4\" y=\"153.6\"></text></g><g class=\"lb\" data-a=\"hallway\"><text class=\"rl\" x=\"240.8\" y=\"136.0\">Hallway</text><text class=\"rv\" x=\"240.8\" y=\"151.0\"></text></g><g class=\"lb\" data-a=\"kitchen\"><text class=\"rl\" x=\"118.4\" y=\"353.6\">Kitchen</text><text class=\"rv\" x=\"118.4\" y=\"368.6\"></text></g><g class=\"lb\" data-a=\"utility\"><text class=\"rl\" x=\"218.0\" y=\"499.5\">Utility</text><text class=\"rv\" x=\"218.0\" y=\"514.5\"></text></g><g class=\"lb\" data-a=\"colm_bedroom\"><text class=\"rl\" x=\"418.4\" y=\"102.0\">Colm</text><text class=\"rv\" x=\"418.4\" y=\"117.0\"></text></g><g class=\"lb\" data-a=\"aoife_bedroom\"><text class=\"rl\" x=\"524.1\" y=\"132.9\">Aoife</text><text class=\"rv\" x=\"524.1\" y=\"147.9\"></text></g><g class=\"lb\" data-a=\"landing\"><text class=\"rl\" x=\"398.0\" y=\"217.6\">Landing</text><text class=\"rv\" x=\"398.0\" y=\"232.6\"></text></g><g class=\"lb\"><text class=\"rl\" x=\"536.9\" y=\"234.3\">Bathroom</text><text class=\"rv\" x=\"536.9\" y=\"249.3\"></text></g><g class=\"lb\" data-a=\"office\"><text class=\"rl\" x=\"530.6\" y=\"340.0\">Office</text><text class=\"rv\" x=\"530.6\" y=\"355.0\"></text></g><g class=\"lb\" data-a=\"cian_bedroom\"><text class=\"rl\" x=\"391.2\" y=\"353.6\">Cian</text><text class=\"rv\" x=\"391.2\" y=\"368.6\"></text></g>";
+const ROOMS_VB = { all: "22 20 560 518", G: "22 20 268 518", F: "322 20 268 400" };
+const BULB = '<svg viewBox="0 0 24 24"><path d="M12,2A7,7 0 0,0 5,9C5,11.38 6.19,13.47 8,14.74V17A1,1 0 0,0 9,18H15A1,1 0 0,0 16,17V14.74C17.81,13.47 19,11.38 19,9A7,7 0 0,0 12,2M9,21A1,1 0 0,0 10,22H14A1,1 0 0,0 15,21V20H9V21Z"/></svg>';
 class OaksRoomsCard extends HTMLElement {
-  setConfig(c) { this._c = c || {}; }
-  getCardSize() { return 8; }
+  setConfig(c) { this._c = c || {}; this._mode = "lights"; this._fl = "G"; this._open = false; }
+  getCardSize() { return 12; }
   getGridOptions() { return { columns: "full" }; }
-  set hass(h) {
-    this._h = h;
-    if (!this.shadowRoot) {
-      this.attachShadow({ mode: "open" }).innerHTML = `<style>
-.g{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-@media (max-width:${PHONE_MAX}px){.g{grid-template-columns:1fr}}
-.r{background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:12px;overflow:hidden;cursor:pointer}
-.r:hover{border-color:var(--primary-color)}
-.ph{aspect-ratio:16/8;background-size:cover;background-position:center;position:relative}
-.ph::after{content:"";position:absolute;inset:0;background:linear-gradient(transparent 55%,rgba(0,0,0,.6))}
-.ph span{position:absolute;left:14px;bottom:10px;color:#fff;font-size:15px;font-weight:500;z-index:1}
-.row{display:flex;gap:8px;padding:12px;align-items:center}
-.chip{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border:1px solid var(--divider-color);border-radius:999px;background:var(--secondary-background-color);color:var(--secondary-text-color);font-size:13px}
-.chip b{color:var(--primary-text-color);font-weight:500}.dot{width:8px;height:8px;border-radius:50%}
-.go{margin-left:auto;color:var(--primary-color);font-weight:500;font-size:13px}</style><div class="g"></div>`;
-      this.shadowRoot.addEventListener("click", (e) => { const r = e.target.closest("[data-v]"); if (r) go("/house-map/" + r.dataset.v); });
-    }
-    const sig = ROOMS.map((r) => this._stat(r).join(",")).join("|");
-    if (sig === this._sig) return; this._sig = sig;
-    const chip = (dot, lab, val) => `<span class="chip"><span class="dot" style="background:${dot}"></span>${lab} <b>${val}</b></span>`;
-    this.shadowRoot.querySelector(".g").innerHTML = ROOMS.map((r) => { const [t, on] = this._stat(r);
-      return `<div class="r" data-v="${r.v}"><div class="ph" style="background-image:url('${r.img}')"><span>${esc(r.n)}</span></div>
-      <div class="row">${t != null ? chip("var(--state-active-color,var(--warning-color))", "", esc(t) + "°") : ""}${chip(on ? "var(--state-active-color,var(--warning-color))" : "var(--disabled-text-color)", "Lights", on ? on + " on" : "off")}<span class="go">Open ›</span></div></div>`; }).join("");
+  _build() {
+    const r = this.attachShadow({ mode: "open" });
+    r.innerHTML = `<style>
+:host{--rc-card:var(--ha-card-background,var(--card-background-color,#121826));--rc-deep:var(--secondary-background-color,#0e1420);--rc-ink:var(--primary-text-color,#e8eef7);--rc-sec:var(--secondary-text-color,#7d8aa6);--rc-bd:var(--divider-color,#1d2740);--rc-cy:#35c9e6;--rc-gr:#3ddc84;--rc-am:#ffc94d;display:block}
+ha-card{overflow:hidden;color:var(--rc-ink);container-type:inline-size}
+ha-card.lt{--rc-am:#b26b00;--rc-gr:#18864b;--rc-cy:#0a7fa0}
+*{box-sizing:border-box}button{font:inherit;color:inherit}
+.hero{display:flex;align-items:center;gap:18px;padding:18px 22px;border-bottom:1px solid var(--rc-bd);background:linear-gradient(90deg,rgba(53,201,230,.08),transparent 60%)}
+.hero.on{background:linear-gradient(90deg,rgba(255,201,77,.12),transparent 60%)}
+.shield{width:54px;height:54px;flex:none;border-radius:50%;display:grid;place-items:center;border:2px solid var(--rc-cy);color:var(--rc-cy)}
+.hero.on .shield{border-color:var(--rc-am);color:var(--rc-am)}.shield svg{width:28px;height:28px;fill:currentColor}
+.ht{font-size:22px;font-weight:500}.hs{color:var(--rc-sec);margin-top:2px;font-size:14px}
+.hchips{margin-left:auto;display:flex;gap:8px}
+.chip{display:inline-flex;align-items:center;gap:6px;background:var(--rc-deep);border:1px solid var(--rc-bd);border-radius:999px;padding:6px 12px;font-size:13px;color:var(--rc-sec);white-space:nowrap}
+.chip b{color:var(--rc-ink);font-weight:500}.chip .dot{width:7px;height:7px;border-radius:50%;background:var(--rc-sec)}
+.chip.am .dot{background:var(--rc-am)}.chip.cy .dot{background:var(--rc-cy)}.chip.gr .dot{background:var(--rc-gr)}
+.body{display:grid;grid-template-columns:1fr 540px}
+.sec{padding:18px 20px;min-width:0}.mapc{border-right:1px solid var(--rc-bd)}
+h3{margin:0 0 12px;font-size:12px;letter-spacing:.08em;color:var(--rc-sec);font-weight:600;text-transform:uppercase}
+.seg{display:flex;gap:4px;background:var(--rc-deep);border-radius:10px;padding:3px;margin-bottom:10px;max-width:360px}
+.seg button{flex:1;background:none;border:0;color:var(--rc-sec);padding:7px;border-radius:8px;font-size:12.5px;cursor:pointer}
+.seg button.on{background:rgba(127,140,170,.3);color:var(--rc-ink)}
+.flsw{display:none}
+.plan{width:100%;height:max(700px,calc(100vh - 300px));display:block}
+.plan .fl{fill:var(--rc-sec);font-size:11px;letter-spacing:.12em;font-weight:600}
+.plan .room{fill:var(--rc-deep);transition:fill .3s;stroke:transparent;stroke-width:2}
+.plan .room.pg{cursor:pointer}.plan .room.pg:hover,.plan .room.hl{stroke:var(--rc-cy)}
+.plan .we{stroke:var(--rc-sec);stroke-opacity:.55;stroke-width:6;stroke-linecap:square;pointer-events:none}
+.plan .wi{stroke:var(--rc-sec);stroke-opacity:.35;stroke-width:2.5;pointer-events:none}
+.plan .lb{pointer-events:none}.plan .rl{fill:var(--rc-sec);font-size:11px;text-anchor:middle}
+.plan .rv{fill:var(--rc-ink);font-size:11px;font-weight:500;text-anchor:middle}
+.plan .room.lit{fill:rgba(255,201,77,.22)}.plan .lb.lit .rl{fill:var(--rc-am)}
+.plan .room.occ{fill:rgba(53,201,230,.22)}.plan .lb.occ .rl{fill:var(--rc-cy)}.plan .room.recent{fill:rgba(53,201,230,.09)}
+.legend{display:flex;flex-wrap:wrap;gap:14px;color:var(--rc-sec);font-size:12px;margin-top:8px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+.lr{display:flex;align-items:center;gap:14px;padding:10px 8px;border-bottom:1px solid var(--rc-bd);cursor:pointer;border-radius:8px}
+.lr:last-child{border-bottom:0}.lr:hover,.lr.hl{background:rgba(53,201,230,.07)}
+.lr .im{width:104px;height:62px;border-radius:8px;flex:none;background-size:cover;background-position:center}
+.lr .mid{display:flex;align-items:center;gap:14px;min-width:0;flex:1}
+.lr .nm{font-size:15px;font-weight:500;min-width:100px}.lr .cs{display:flex;gap:6px;flex-wrap:wrap}
+.lr .gt{display:none;margin-left:auto;color:var(--rc-cy)}
+.fold{display:none}
+@container (max-width:900px){
+ .hero{display:grid;grid-template-columns:42px minmax(0,1fr);grid-template-rows:auto auto;align-content:start;column-gap:12px;row-gap:0;height:139px;overflow:hidden;padding:12px 14px}   /* his 03-12 "same size for banners on mobile we agreed": = Alarm phone banner (139) */
+ .shield{width:42px;height:42px;grid-row:1/3;align-self:start}.shield svg{width:22px;height:22px}.hero>div:nth-child(2){min-width:0}.ht{font-size:18px}.hs{font-size:12.5px;white-space:normal}
+ .hchips{grid-column:2;margin:8px 0 0;width:auto;gap:6px;flex-wrap:wrap;justify-content:flex-start}.hchips .chip{padding:2px 9px;font-size:11.5px;white-space:normal}
+ .body{display:flex;flex-direction:column}.lists{order:1;padding:4px 10px}.mapc{order:3;border-right:0;display:none;padding:0 12px 14px}.mapc.open{display:block}
+ .lists h3{display:none}
+ .lr{gap:10px;padding:10px 4px}.lr .im{width:84px;height:54px}.lr .mid{flex-direction:column;align-items:flex-start;gap:5px}
+ .lr .nm{min-width:0;font-size:14px}.lr .cs .chip{padding:3px 8px;font-size:11.5px}.lr .gt{display:block}
+ .fold{order:2;display:flex;align-items:center;gap:10px;padding:14px 16px;border-top:1px solid var(--rc-bd);cursor:pointer;font-weight:500}
+ .fold .sum{color:var(--rc-sec);font-weight:400;font-size:12.5px}.fold .car{margin-left:auto;color:var(--rc-sec);transition:transform .2s}.fold.open .car{transform:rotate(180deg)}
+ .seg{max-width:none;margin-bottom:8px}.flsw{display:flex}
+ .plan{height:auto}
+}
+</style><ha-card><div class="hero"></div><div class="body">
+<div class="sec mapc"><div class="seg msw"><button data-mode="lights" class="on">Lights</button><button data-mode="temp">Temperature</button><button data-mode="motion">Motion</button></div>
+<div class="seg flsw"><button data-f="G" class="on">Ground</button><button data-f="F">First</button></div>
+<svg class="plan" viewBox="${ROOMS_VB.all}">${ROOMS_PLAN}</svg><div class="legend"></div></div>
+<div class="fold">Map <span class="sum"></span><span class="car">▾</span></div>
+<div class="sec lists"><h3>Rooms</h3>${ROOMS.map((x) => `<div class="lr" data-a="${x.a}"><span class="im" style="background-image:url('${x.img}')"></span><span class="mid"><span class="nm">${esc(x.n)}</span><span class="cs"></span></span><span class="gt">›</span></div>`).join("")}</div>
+</div></ha-card>`;
+    const pages = new Set(ROOMS.map((x) => x.a));
+    r.querySelectorAll("polygon[data-a]").forEach((p) => { if (pages.has(p.dataset.a)) p.classList.add("pg"); });
+    const hl = (a, on) => r.querySelectorAll(`.lr[data-a="${a}"],polygon[data-a="${a}"]`).forEach((e) => e.classList.toggle("hl", on));
+    const tgt = (e) => e.target.closest(".lr,polygon.pg");
+    r.addEventListener("mouseover", (e) => { const t = tgt(e); if (t) hl(t.dataset.a, true); });
+    r.addEventListener("mouseout", (e) => { const t = tgt(e); if (t) hl(t.dataset.a, false); });
+    r.addEventListener("click", (e) => {
+      const b = e.target.closest("button");
+      if (b && b.dataset.mode) { this._mode = b.dataset.mode; this._sig = null; return this._update(); }
+      if (b && b.dataset.f) { this._fl = b.dataset.f; this._sig = null; return this._update(); }
+      if (e.target.closest(".fold")) { this._open = !this._open; this._sig = null; return this._update(); }
+      const t = tgt(e); if (t) { const x = ROOMS.find((q) => q.a === t.dataset.a); if (x) go("/house-map/" + x.v); }
+    });
+    // phone vs desktop decides the plan's viewBox (one floor at a time on phone)
+    new ResizeObserver(() => { const ph = this.offsetWidth > 0 && this.offsetWidth <= 900; if (ph !== this._ph) { this._ph = ph; this._sig = null; this._update(); } }).observe(this);
   }
-  // lights on + first temperature sensor in the room's area (entity registry → area)
-  _stat(r) {
-    const h = this._h; let on = 0, t = null;
+  set hass(h) { this._h = h; if (!this.shadowRoot) this._build(); this._update(); }
+  _room(a) {
+    const h = this._h; const d = { lights: 0, on: 0, t: null, mot: null, open: [], wins: 0, winOpen: 0 };
     for (const [id, e] of Object.entries(h.entities || {})) {
       const area = e.area_id || (e.device_id && h.devices[e.device_id] && h.devices[e.device_id].area_id);
-      if (area !== r.a) continue;
-      const s = h.states[id]; if (!s) continue;
-      if (id.startsWith("light.") && s.state === "on") on++;
-      if (t == null && id.startsWith("sensor.") && s.attributes.device_class === "temperature" && !isNaN(parseFloat(s.state))) t = s.state;
+      if (area !== a) continue;
+      const s = h.states[id]; if (!s) continue; const dc = s.attributes.device_class;
+      if (id.startsWith("light.") && !s.attributes.entity_id) { d.lights++; if (s.state === "on") d.on++; }
+      else if (id.startsWith("binary_sensor.") && ["occupancy", "motion", "presence"].includes(dc)) {
+        const ago = Math.max(0, Math.floor((Date.now() - new Date(s.last_changed).getTime()) / 60000));
+        if (!d.mot || s.state === "on") d.mot = { on: s.state === "on", ago };
+      } else if (id.startsWith("binary_sensor.") && ["window", "door", "opening"].includes(dc)) {
+        if (dc === "window") { d.wins++; if (s.state === "on") d.winOpen++; }
+        if (s.state === "on") d.open.push(s.attributes.friendly_name || id);
+      }
     }
-    return [t, on];
+    const ts = ROOMS_TEMP[a] && h.states[ROOMS_TEMP[a]];
+    if (ts && !isNaN(parseFloat(ts.state))) d.t = Math.round(parseFloat(ts.state) * 10) / 10;
+    return d;
+  }
+  _update() {
+    const h = this._h, r = this.shadowRoot; if (!h || !r) return;
+    const all = {}; [...ROOMS, ...ROOMS_EXTRA].forEach((x) => { all[x.a] = { ...this._room(x.a), n: x.n }; });
+    const inside = h.states[ROOMS_INSIDE];
+    const lt = !(h.themes && h.themes.darkMode);
+    const sig = JSON.stringify([all, inside && inside.state, lt, this._mode, this._fl, this._open, this._ph]);
+    if (sig === this._sig) return; this._sig = sig;
+    r.querySelector("ha-card").classList.toggle("lt", lt);
+    const chip = (c, l, v) => `<span class="chip ${c}"><span class="dot"></span>${esc(l)}${v != null ? ` <b>${esc(v)}</b>` : ""}</span>`;
+    const ago = (m) => (m < 1 ? "now" : m < 60 ? m + " min ago" : m < 1440 ? Math.floor(m / 60) + " h ago" : Math.floor(m / 1440) + " d ago");
+    // banner
+    const lit = ROOMS.concat(ROOMS_EXTRA).filter((x) => all[x.a].on), n = lit.reduce((s, x) => s + all[x.a].on, 0);
+    const occ = Object.values(all).filter((d) => d.mot && d.mot.on).map((d) => d.n);
+    const wo = Object.values(all).reduce((s, d) => s + d.winOpen, 0);
+    const hero = r.querySelector(".hero"); hero.classList.toggle("on", n > 0);
+    hero.innerHTML = `<div class="shield">${BULB}</div><div><div class="ht">${n ? `${n} light${n === 1 ? "" : "s"} on in ${lit.length} room${lit.length === 1 ? "" : "s"}` : "All lights off"}</div>
+      <div class="hs">${n ? lit.map((x) => esc(x.n) + " " + all[x.a].on).join(" · ") : "No rooms lit"}</div></div>
+      <div class="hchips">${chip(occ.length ? "cy" : "", "Occupied", occ.join(", ") || "none")}${chip(wo ? "am" : "gr", "Windows", wo ? wo + " open" : "all shut")}${inside && !isNaN(parseFloat(inside.state)) ? chip("am", "Inside", Math.round(parseFloat(inside.state) * 10) / 10 + "°") : ""}</div>`;
+    // room rows
+    ROOMS.forEach((x) => { const d = all[x.a], o = [];
+      if (d.t != null) o.push(chip("am", "", d.t + "°"));
+      if (d.lights) o.push(chip(d.on ? "am" : "", "Lights", d.on ? d.on + " on" : "off"));
+      if (d.mot) o.push(d.mot.on ? chip("cy", "Occupied", null) : chip("", "Motion", ago(d.mot.ago)));
+      if (d.open.length) o.push(chip("am", "Open", d.open.join(", ")));
+      r.querySelector(`.lr[data-a="${x.a}"] .cs`).innerHTML = o.join(""); });
+    // plan
+    const tcol = (t) => { const k = Math.max(0, Math.min(1, (t - 16) / 6)); return `rgba(${Math.round(80 + 175 * k)},${Math.round(160 - 40 * k)},${Math.round(230 - 200 * k)},.32)`; };
+    const svg = r.querySelector("svg.plan"), m = this._mode;
+    svg.setAttribute("viewBox", this._ph ? ROOMS_VB[this._fl] : ROOMS_VB.all);
+    svg.querySelectorAll(".fl").forEach((t) => (t.style.display = this._ph ? "none" : ""));
+    svg.querySelectorAll("[data-a]").forEach((el) => { const d = all[el.dataset.a]; if (!d) return;
+      el.classList.remove("lit", "occ", "recent"); if (el.tagName === "polygon") el.style.fill = "";
+      const v = el.querySelector && el.querySelector(".rv");
+      if (m === "lights") { if (d.on) el.classList.add("lit"); if (v) v.textContent = d.lights ? (d.on ? d.on + " on" : "off") : ""; }
+      if (m === "temp") { if (d.t != null && el.tagName === "polygon") el.style.fill = tcol(d.t); if (v) v.textContent = d.t != null ? d.t + "°" : ""; }
+      if (m === "motion") { if (d.mot) { if (d.mot.on) el.classList.add("occ"); else if (d.mot.ago < 30) el.classList.add("recent"); } if (v) v.textContent = d.mot ? (d.mot.on ? "occupied" : ago(d.mot.ago)) : ""; } });
+    r.querySelector(".legend").innerHTML = {
+      lights: '<span><i style="background:rgba(255,201,77,.5)"></i>Lights on</span><span><i style="background:var(--rc-deep);border:1px solid var(--rc-bd)"></i>Off / no lights</span>',
+      temp: `<span><i style="background:${tcol(16)}"></i>16°</span><span><i style="background:${tcol(19)}"></i>19°</span><span><i style="background:${tcol(22)}"></i>22°</span><span>No colour = no sensor</span>`,
+      motion: '<span><i style="background:rgba(53,201,230,.5)"></i>Occupied</span><span><i style="background:rgba(53,201,230,.18)"></i>Motion in last 30 min</span>' }[m];
+    r.querySelectorAll(".msw button").forEach((b) => b.classList.toggle("on", b.dataset.mode === m));
+    r.querySelectorAll(".flsw button").forEach((b) => b.classList.toggle("on", b.dataset.f === this._fl));
+    r.querySelector(".mapc").classList.toggle("open", this._open);
+    r.querySelector(".fold").classList.toggle("open", this._open);
+    r.querySelector(".fold .sum").textContent = n ? "lit: " + lit.map((x) => x.n).join(", ") : "all off";
   }
 }
 customElements.define("oaks-rooms-card", OaksRoomsCard);
@@ -802,6 +922,368 @@ function movedTarget(pathname) {
   return null;
 }
 window.addEventListener("location-changed", () => { if (location.search.includes("disable_km")) return; const t = movedTarget(location.pathname); if (t) history.replaceState(null, "", t + location.search + location.hash); }, true);
+// ---- Calendar + To-do banners (his 03-12 "happy … do it" on Desktop Calendar Todo Banner Mock). Same look as the Rooms / Alarm banner.
+// Calendar: custom:oaks-cal-banner-card, stacked above Calendar Card Pro on /house-map/calendar.
+// To-do: the own oaks-todo-card (below) on /house-map/todo replaced the banner put into HA's /todo page (his 03-12).
+const OB_CSS = `:host{--ob-card:var(--ha-card-background,var(--card-background-color,#121826));--ob-deep:var(--secondary-background-color,#0e1420);--ob-ink:var(--primary-text-color,#e8eef7);--ob-sec:var(--secondary-text-color,#7d8aa6);--ob-bd:var(--divider-color,#1d2740);--ob-cy:#35c9e6;--ob-gr:#3ddc84;--ob-am:#ffc94d;display:block}
+:host(.lt){--ob-am:#b26b00;--ob-gr:#18864b;--ob-cy:#0a7fa0}
+*{box-sizing:border-box}
+.w{container-type:inline-size}
+.hero{display:flex;align-items:center;gap:18px;padding:18px 22px;background:var(--ob-card);border:1px solid var(--ob-bd);border-radius:var(--ha-card-border-radius,12px);background-image:linear-gradient(90deg,rgba(53,201,230,.08),transparent 60%);color:var(--ob-ink)}
+.hero.on{background-image:linear-gradient(90deg,rgba(255,201,77,.12),transparent 60%)}
+.shield{width:54px;height:54px;flex:none;border-radius:50%;display:grid;place-items:center;border:2px solid var(--ob-cy);color:var(--ob-cy)}
+.hero.on .shield{border-color:var(--ob-am);color:var(--ob-am)}.shield svg{width:28px;height:28px;fill:currentColor}
+.tx{min-width:0}.ht{font-size:22px;font-weight:500}.hs{color:var(--ob-sec);margin-top:2px;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hchips{margin-left:auto;display:flex;gap:8px}
+.chip{display:inline-flex;align-items:center;gap:6px;background:var(--ob-deep);border:1px solid var(--ob-bd);border-radius:999px;padding:6px 12px;font-size:13px;color:var(--ob-sec);white-space:nowrap}
+.chip b{color:var(--ob-ink);font-weight:500}.chip .dot{width:7px;height:7px;border-radius:50%;background:var(--ob-sec)}
+.chip.am .dot{background:var(--ob-am)}.chip.cy .dot{background:var(--ob-cy)}.chip.gr .dot{background:var(--ob-gr)}
+.chip[data-go]{cursor:pointer}.chip[data-go]:hover{border-color:var(--ob-cy)}
+.pd{padding:12px 16px 0}
+.sh{display:none}
+/* his 03-12 "why is the banner a separate card": joined = one card like Alarm — banner strip on top, hosted card below with its own chrome removed */
+.w.j{background:var(--ob-card);border:1px solid var(--ob-bd);border-radius:var(--ha-card-border-radius,12px);overflow:hidden}
+.w.j .hero{border:0;border-bottom:1px solid var(--ob-bd);border-radius:0}
+.w.j .bd>*{display:block;--ha-card-border-width:0;--ha-card-border-radius:0;--ha-card-box-shadow:none;--ha-card-background:transparent}
+@container (max-width:900px){
+ .pd{padding:0}
+ .lg{display:none}.sh{display:inline}
+ .hero{display:grid;grid-template-columns:42px minmax(0,1fr);grid-template-rows:auto auto;align-content:start;column-gap:12px;row-gap:0;height:139px;overflow:hidden;padding:12px 14px}   /* his 03-12 "same size for banners on mobile we agreed": = Alarm phone banner (139) */
+ .shield{width:42px;height:42px;grid-row:1/3;align-self:start}.shield svg{width:22px;height:22px}.hero>div:nth-child(2){min-width:0}.ht{font-size:18px}.hs{font-size:12.5px;white-space:normal}
+ .hchips{grid-column:2;margin:8px 0 0;width:auto;gap:6px;flex-wrap:wrap;justify-content:flex-start}.hchips .chip{padding:2px 9px;font-size:11.5px;white-space:normal}
+}`;
+const OB_IC = {
+  cal: "M19,19H5V8H19M16,1V3H8V1H6V3H5C3.89,3 3,3.89 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V5C21,3.89 20.1,3 19,3H18V1M17,12H12V17H17V12Z",
+  todo: "M3,5H9V11H3V5M5,7V9H7V7H5M11,7H21V9H11V7M11,15H21V17H11V15M5,20L1.5,16.5L2.91,15.09L5,17.17L9.59,12.59L11,14L5,20Z",
+};
+// d = {on, ht, hs, chips:[[colour, label, value, goPath?]]}
+function obFit(items, sep, max) {
+  let out = "", k = 0;
+  for (const it of items) { const nx = out ? out + sep + it : it; if (k && nx.length > max) break; out = nx; k++; }
+  return items.length > k ? `${out} +${items.length - k}` : out;
+}
+function obRender(root, d, ic) {
+  const sig = JSON.stringify([d, ic]); if (root._obSig === sig) return; root._obSig = sig;
+  root.querySelector(".hero").classList.toggle("on", !!d.on);
+  const sw = (l, sh) => sh == null ? esc(l) : `<span class="lg">${esc(l)}</span><span class="sh">${esc(sh)}</span>`;   // his 03-12 "cannot be taller, we set a size": phone shows the short text so the banner stays 139
+  root.querySelector(".hero").innerHTML = `<div class="shield"><svg viewBox="0 0 24 24"><path d="${OB_IC[ic]}"/></svg></div><div class="tx"><div class="ht">${esc(d.ht)}</div><div class="hs">${sw(d.hs, d.hsPh)}</div></div>
+    <div class="hchips">${d.chips.map((c) => `<span class="chip ${c[0]}"${c[3] ? ` data-go="${esc(c[3])}"` : ""}><span class="dot"></span>${esc(c[1])} <b>${sw(c[2], c[4])}</b></span>`).join("")}</div>`;
+}
+function obShell(el, pad, joined) {
+  const r = el.attachShadow({ mode: "open" });
+  r.innerHTML = `<style>${OB_CSS}</style><div class="w${joined ? " j" : ""}"><div class="${pad ? "pd" : ""}"><div class="hero"></div></div>${joined ? `<div class="bd"></div>` : ""}</div>`;
+  r.addEventListener("click", (e) => { const c = e.target.closest("[data-go]"); if (!c) return;
+    // a To-do list chip: click HA's own list entry (the page ignores a plain address change)
+    if (c.dataset.go.startsWith("/todo?")) { const p = deep(document, "ha-panel-todo"); const n = c.querySelector("b") && c.firstChild && c.textContent.replace(/\s*\d+$/, "").trim();
+      const it = p && p.shadowRoot && [...p.shadowRoot.querySelectorAll("ha-list[slot=pane] ha-dropdown-item")].find((x) => x.textContent.trim() === n);
+      if (it) { it.click(); return; } }
+    go(c.dataset.go); });
+  return r;
+}
+const obDay = (dt) => { const d = new Date(dt); d.setHours(0, 0, 0, 0); return d; };
+const obYmd = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+const obDM = (d) => String(d.getDate()).padStart(2, "0") + "-" + String(d.getMonth() + 1).padStart(2, "0");
+
+class OaksCalBannerCard extends HTMLElement {
+  setConfig(c) { this._c = c || {}; this._child = null;
+    if (this._c.card) window.loadCardHelpers().then((hp) => { const el = hp.createCardElement(this._c.card); this._child = el; if (this._h) el.hass = this._h; this._mount(); }); }
+  _mount() { const b = this._r && this._r.querySelector(".bd"); if (b && this._child && this._child.parentNode !== b) { b.innerHTML = ""; b.appendChild(this._child); } }
+  getCardSize() { return this._c && this._c.card ? 12 : 2; }
+  set hass(h) {
+    this._h = h; if (!this.shadowRoot) { this._r = obShell(this, false, !!this._c.card); this._mount(); }
+    if (this._child) this._child.hass = h;
+    this.classList.toggle("lt", !(h.themes && h.themes.darkMode));
+    const day = obYmd(new Date());
+    if (!this._busy && (!this._t || Date.now() - this._t > 600000 || this._day !== day)) this._load(day);
+  }
+  async _load(day) {
+    this._busy = true;
+    try {
+      const h = this._h, t0 = obDay(Date.now()), t1 = new Date(t0.getTime() + 15 * 864e5);
+      const cals = await h.callApi("GET", "calendars");
+      const evs = [];
+      await Promise.all(cals.map(async (c) => {
+        const list = await h.callApi("GET", `calendars/${c.entity_id}?start=${encodeURIComponent(t0.toISOString())}&end=${encodeURIComponent(t1.toISOString())}`).catch(() => []);
+        list.forEach((e) => {
+          const allDay = !!e.start.date;
+          const s = allDay ? new Date(e.start.date + "T00:00:00") : new Date(e.start.dateTime);
+          const en = allDay ? new Date((e.end && e.end.date ? e.end.date : e.start.date) + "T00:00:00") : new Date(e.end && e.end.dateTime ? e.end.dateTime : e.start.dateTime);
+          evs.push({ cal: c.entity_id, sum: e.summary || "", s, en, allDay });
+        });
+      }));
+      evs.sort((a, b) => a.s - b.s);
+      this._t = Date.now(); this._day = day; this._draw(evs, t0);
+    } catch (e) { console.warn("oaks cal banner", e); }
+    this._busy = false;
+  }
+  _draw(evs, t0) {
+    const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], NOISE = "calendar.clocks_moon";
+    const t1 = new Date(t0.getTime() + 864e5);
+    const when = (e) => { const d = obDay(e.s); const lab = d.getTime() === t1.getTime() ? "Tomorrow" : DOW[d.getDay()];
+      return `${lab} ${obDM(d)}${e.allDay ? "" : " " + String(e.s.getHours()).padStart(2, "0") + ":" + String(e.s.getMinutes()).padStart(2, "0")}`; };
+    // today = anything happening today (starts today, or a multi-day event running through today)
+    const tod = evs.filter((e) => e.cal !== NOISE && e.s < t1 && (e.en > t0 || e.s >= t0));
+    const nxt = evs.find((e) => e.cal !== NOISE && e.s >= t1);
+    const bins = evs.find((e) => e.cal === "calendar.panda_waste" && e.s >= t1);
+    const binsAll = bins ? evs.filter((e) => e.cal === "calendar.panda_waste" && obDay(e.s).getTime() === obDay(bins.s).getTime()).map((e) => e.sum) : [];
+    const bd = evs.find((e) => e.s >= t0 && (e.sum.includes("🎂") || e.cal === "calendar.contact_birthdays"));
+    const bdName = bd ? bd.sum.replace("🎂", "").trim().split(/['’]s\b/)[0].trim() : "";
+    obRender(this._r, {
+      on: tod.length > 0,
+      ht: tod.length ? `${tod.length} event${tod.length === 1 ? "" : "s"} today` : "Nothing on today",
+      hs: tod.length ? tod.map((e) => e.sum).join(" · ") : (nxt ? `Next: ${nxt.sum} · ${when(nxt)}` : ""),
+      hsPh: obFit(tod.length ? tod.map((e) => e.sum) : [], " · ", 40) || undefined,
+      chips: [nxt && ["cy", "Next", `${nxt.sum} · ${when(nxt)}`, null, `${nxt.sum} ${obDM(obDay(nxt.s))}`], bins && ["gr", "Bins", `${binsAll.join(", ")} · ${when(bins)}`, null, obDM(obDay(bins.s))], bd && ["am", "Birthday", `${bdName} · ${when(bd)}`, null, `${bdName} ${obDM(obDay(bd.s))}`]].filter(Boolean),
+    }, "cal");
+  }
+}
+customElements.define("oaks-cal-banner-card", OaksCalBannerCard);
+
+// ---- To-do card (his 03-12 "build it" on Desktop To-do Card Mock): ONE card like Alarm — banner strip on top, lists | items below.
+// HA does the work: items stream in via todo/item/subscribe, changes go through the todo.* actions (+ todo/item/move for reorder).
+// Each list shows only what it supports (supported_features): 1 add · 2 delete · 4 update · 8 reorder · 16 due date · 32 due time · 64 notes.
+const OT_F = { add: 1, del: 2, upd: 4, move: 8, due: 16, duet: 32, desc: 64 };
+const OT_CSS = OB_CSS + `
+:host{--ob-rd:#ff5a5a}:host(.lt){--ob-rd:#d32f2f}
+.w{container-type:inline-size}
+.tc{background:var(--ob-card);border:1px solid var(--ob-bd);border-radius:var(--ha-card-border-radius,12px);overflow:hidden;color:var(--ob-ink)}
+.tc .hero{border:0;border-bottom:1px solid var(--ob-bd);border-radius:0}
+.chip.sel{border-color:var(--ob-cy)}
+.body{display:grid;grid-template-columns:320px minmax(0,1fr);height:max(460px,calc(100vh - 246px))}
+.lists{border-right:1px solid var(--ob-bd);padding:18px 14px;overflow:auto}
+h3{margin:0 0 12px;font-size:12px;letter-spacing:.08em;color:var(--ob-sec);font-weight:600;text-transform:uppercase;display:flex;align-items:center;gap:8px}
+h3 .r{margin-left:auto;letter-spacing:0;text-transform:none;font-weight:400}
+.lr{display:flex;align-items:center;gap:12px;padding:10px;border-radius:10px;cursor:pointer}
+.lr:hover{background:var(--ob-deep)}.lr.sel{background:rgba(53,201,230,.1);color:var(--ob-cy)}
+.lr ha-state-icon{--mdc-icon-size:22px;opacity:.85;flex:none}
+.lr .n{flex:1;font-size:15px}.lr .c{font-size:12.5px;color:var(--ob-sec);border:1px solid var(--ob-bd);border-radius:999px;padding:1px 9px}
+.lr .c.am{color:var(--ob-am);border-color:rgba(255,201,77,.5)}
+.items{padding:18px 22px;overflow:auto;min-width:0}
+.add{display:flex;gap:8px;margin-bottom:18px}
+.add input{flex:1;min-width:0;background:var(--ob-deep);border:1px solid var(--ob-bd);border-radius:10px;color:var(--ob-ink);font:inherit;font-size:15px;padding:11px 14px;outline:none}
+.add input:focus{border-color:var(--ob-cy)}
+.add button,.ed .sv{background:var(--ob-cy);color:#05070c;border:0;border-radius:10px;padding:0 18px;font:inherit;font-weight:500;cursor:pointer}
+:host(.lt) .add button,:host(.lt) .ed .sv{color:#fff}
+.it{display:flex;align-items:flex-start;gap:12px;padding:10px 8px;border-bottom:1px solid var(--ob-bd);border-radius:6px}
+.it:last-child{border-bottom:0}.it:hover{background:var(--ob-deep)}.it.over{box-shadow:inset 0 2px 0 var(--ob-cy)}
+.cb{width:22px;height:22px;flex:none;border:2px solid var(--ob-sec);border-radius:6px;margin-top:1px;cursor:pointer;display:grid;place-items:center}
+.done .cb{background:var(--ob-gr);border-color:var(--ob-gr)}
+.done .cb:after{content:"";width:10px;height:6px;border:2px solid #05070c;border-top:0;border-right:0;transform:rotate(-45deg) translate(1px,-1px)}
+.tx{flex:1;min-width:0;cursor:pointer}.tx .s{font-size:15px;overflow-wrap:anywhere}.done .tx .s{color:var(--ob-sec);text-decoration:line-through}
+.tx .d{font-size:12.5px;color:var(--ob-sec);margin-top:2px;white-space:pre-line;overflow-wrap:anywhere}
+.due{font-size:11.5px;color:var(--ob-am);border:1px solid rgba(255,201,77,.5);border-radius:999px;padding:1px 8px;margin-left:8px;white-space:nowrap}
+.due.late{color:var(--ob-rd);border-color:rgba(255,90,90,.6)}
+.hd{color:var(--ob-sec);cursor:grab;font-size:16px;line-height:22px;opacity:0;letter-spacing:-2px;user-select:none}.it:hover .hd{opacity:.7}
+.x{color:var(--ob-sec);cursor:pointer;opacity:0;font-size:20px;line-height:22px;padding:0 4px}.it:hover .x{opacity:.8}.x:hover{color:var(--ob-rd)}
+.sec2{margin-top:22px}.fold{cursor:pointer}.fold .ar{display:inline-block;transition:transform .15s}.fold.open .ar{transform:rotate(90deg)}
+.clr{margin-left:auto;background:none;border:1px solid var(--ob-bd);color:var(--ob-sec);border-radius:999px;padding:3px 10px;font:inherit;font-size:12px;cursor:pointer;text-transform:none;letter-spacing:0}
+.empty{color:var(--ob-sec);padding:10px 8px;font-size:14px}
+.err{color:var(--ob-rd);font-size:12.5px;margin:-10px 0 12px}
+.ed{border:1px solid var(--ob-cy);border-radius:10px;padding:12px;margin:6px 0;background:var(--ob-deep)}
+.ed label{display:block;font-size:11.5px;color:var(--ob-sec);margin:8px 0 4px;text-transform:uppercase;letter-spacing:.06em}
+.ed input,.ed textarea{width:100%;background:var(--ob-card);border:1px solid var(--ob-bd);border-radius:8px;color:var(--ob-ink);font:inherit;padding:8px 10px;color-scheme:dark}
+:host(.lt) .ed input{color-scheme:light}
+.ed textarea{min-height:60px;resize:vertical}
+.ed .bt{display:flex;gap:8px;margin-top:12px}.ed .bt button{border-radius:8px;padding:7px 14px;font:inherit;cursor:pointer;border:1px solid var(--ob-bd);background:var(--ob-card);color:var(--ob-ink)}
+.ed .bt .sv{border-color:var(--ob-cy)}.ed .bt .dl{margin-left:auto;color:var(--ob-rd);border-color:rgba(255,90,90,.5)}
+.chip{cursor:pointer}
+.nlb{display:flex;align-items:center;gap:12px;padding:10px;margin-top:6px;border-radius:10px;cursor:pointer;color:var(--ob-sec);border-top:1px solid var(--ob-bd)}
+.nlb:hover{background:var(--ob-deep);color:var(--ob-cy)}.nlb b{font-size:20px;font-weight:400;width:22px;text-align:center}
+.dlb{background:none;border:1px solid rgba(255,90,90,.5);color:var(--ob-rd);border-radius:999px;padding:2px 10px;font:inherit;font-size:12px;cursor:pointer;text-transform:none;letter-spacing:0;white-space:nowrap}
+.ih{flex-wrap:wrap;row-gap:6px}
+.dl-f{border:1px solid rgba(255,90,90,.6);border-radius:10px;padding:12px;margin-bottom:18px;background:rgba(255,90,90,.08)}
+.dl-f .q{font-size:14px;margin-bottom:10px}.dl-f .row{display:flex;gap:8px}
+.dl-f button{border-radius:8px;padding:7px 14px;font:inherit;cursor:pointer;border:1px solid var(--ob-bd);background:var(--ob-card);color:var(--ob-ink)}
+.dl-f .go{background:var(--ob-rd);border-color:var(--ob-rd);color:#fff;font-weight:500}
+.nlp{display:none;background:none;border:1px dashed var(--ob-cy);color:var(--ob-cy);border-radius:999px;padding:2px 10px;font:inherit;font-size:12px;cursor:pointer;text-transform:none;letter-spacing:0;white-space:nowrap}
+.nl-f{border:1px solid var(--ob-cy);border-radius:10px;padding:12px;margin-bottom:18px;background:var(--ob-deep)}
+.nl-f label{display:block;font-size:11.5px;color:var(--ob-sec);margin:0 0 6px;text-transform:uppercase;letter-spacing:.06em}
+.nl-f .row{display:flex;gap:8px}.nl-f input{flex:1;min-width:0;background:var(--ob-card);border:1px solid var(--ob-bd);border-radius:8px;color:var(--ob-ink);font:inherit;font-size:15px;padding:9px 12px;outline:none}
+.nl-f input:focus{border-color:var(--ob-cy)}.nl-f button{border-radius:8px;padding:0 14px;font:inherit;cursor:pointer;border:1px solid var(--ob-bd);background:var(--ob-card);color:var(--ob-ink)}
+.nl-f .mk{background:var(--ob-cy);color:#05070c;border-color:var(--ob-cy);font-weight:500}:host(.lt) .nl-f .mk{color:#fff}
+@container (max-width:900px){
+ .body{display:block;height:auto}.lists{display:none}.nlp{display:inline-block}
+ .items{padding:14px 12px}.hd{display:none}.x{opacity:.55}
+}`;
+class OaksTodoCard extends HTMLElement {
+  setConfig(c) { this._c = c || {}; }
+  getCardSize() { return 12; }
+  connectedCallback() { if (this._h && this._sel && !this._unsub) this._sub(); }
+  disconnectedCallback() { this._unsubNow(); }
+  set hass(h) {
+    const first = !this._h; this._h = h;
+    if (!this.shadowRoot) {
+      this._r = this.attachShadow({ mode: "open" });
+      this._r.innerHTML = `<style>${OT_CSS}</style><div class="w"><div class="tc"><div class="hero"></div><div class="body"><div class="lists"><h3>Lists</h3><div class="ll"></div><div class="nlb" data-act="newlist"><b>+</b>New list</div></div>
+        <div class="items"><div class="dl-f" hidden><div class="q"></div><div class="row"><button class="go" data-act="dllist">Delete list</button><button data-act="dlcancel">Cancel</button></div></div><div class="nl-f" hidden><label>New list</label><div class="row"><input placeholder="List name" enterkeyhint="done"><button class="mk" data-act="mklist">Create</button><button data-act="nlcancel">Cancel</button></div></div><h3 class="ih"></h3><div class="add"><input enterkeyhint="done"><button>Add</button></div><div class="err" hidden></div><div class="il"></div></div></div></div></div>`;
+      this._r.addEventListener("click", (e) => this._click(e));
+      this._r.querySelector(".add input").addEventListener("keydown", (e) => { if (e.key === "Enter") this._add(); });
+      this._r.querySelector(".nl-f input").addEventListener("keydown", (e) => { if (e.key === "Enter") this._mkList(); if (e.key === "Escape") this._nlShow(false); });
+      this._r.querySelector(".add button").addEventListener("click", () => this._add());
+      this._dragInit();
+    }
+    this.classList.toggle("lt", !(h.themes && h.themes.darkMode));
+    const lists = this._lists();
+    if (!this._sel || !h.states[this._sel]) {
+      const want = new URLSearchParams(location.search).get("list") || localStorage.getItem("oaks-todo-sel");
+      this._pick((lists.find((l) => l.id === want) || lists.find((l) => l.c) || lists[0] || {}).id);
+    }
+    this._drawTop(lists);
+    if (first) this._drawItems();
+  }
+  _lists() {
+    const h = this._h;
+    return Object.keys(h.states).filter((id) => id.startsWith("todo.")).map((id) => { const s = h.states[id];
+      return { id, n: s.attributes.friendly_name || id, c: parseInt(s.state, 10) || 0, f: s.attributes.supported_features || 0 }; })
+      .sort((a, b) => a.n.localeCompare(b.n));
+  }
+  _has(k) { const s = this._h.states[this._sel]; const f = (s && s.attributes.supported_features) || 0; return (f & OT_F[k]) === OT_F[k]; }
+  _pick(id) {
+    if (!id || id === this._sel) return;
+    this._unsubNow(); this._sel = id; this._items = null; this._edit = null; this._fold = false;
+    const dq = this._r && this._r.querySelector(".dl-f"); if (dq) dq.hidden = true;
+    try { localStorage.setItem("oaks-todo-sel", id); } catch (e) {}
+    const inp = this._r && this._r.querySelector(".add input"); if (inp) inp.value = "";
+    if (this._h) { this._sub(); if (this._r) { this._drawTop(this._lists()); this._drawItems(); } }
+  }
+  _sub() {
+    const id = this._sel; if (!id || !this._h || this._unsub) return;
+    this._unsub = this._h.connection.subscribeMessage((m) => { if (this._sel !== id) return; this._items = m.items || []; this._drawItems(); },
+      { type: "todo/item/subscribe", entity_id: id }).catch((e) => { this._err("Could not load the list: " + (e.message || e.code || e)); this._unsub = null; });
+  }
+  _unsubNow() { const u = this._unsub; this._unsub = null; if (u) u.then((f) => f && f()).catch(() => {}); }
+  _drawTop(lists) {
+    const r = this._r, open = lists.filter((l) => l.c), n = lists.reduce((s, l) => s + l.c, 0);
+    const byC = [...open].sort((a, b) => b.c - a.c).map((l) => `${l.n} ${l.c}`);
+    obRender(r, { on: n > 0,
+      ht: n ? `${n} open item${n === 1 ? "" : "s"} in ${open.length} list${open.length === 1 ? "" : "s"}` : "All lists done",
+      hs: byC.join(" · "), hsPh: obFit(byC, " · ", 40) || undefined,
+      chips: lists.map((l) => [l.c ? "am" : "", l.n, String(l.c)]) }, "todo");
+    r.querySelectorAll(".hero .chip").forEach((c, i) => { c.dataset.sel = lists[i].id; c.classList.toggle("sel", lists[i].id === this._sel); });
+    if (this._want) { const hit = lists.find((l) => !this._known.has(l.id)); if (hit) { this._want = null; this._pick(hit.id); } }
+    const sig = JSON.stringify([lists, this._sel]);
+    if (this._lsig !== sig) { this._lsig = sig; const ll = r.querySelector(".ll");
+      ll.innerHTML = lists.map((l) => `<div class="lr${l.id === this._sel ? " sel" : ""}" data-sel="${esc(l.id)}"><ha-state-icon></ha-state-icon><span class="n">${esc(l.n)}</span><span class="c${l.c ? " am" : ""}">${l.c}</span></div>`).join("");
+      ll.querySelectorAll("ha-state-icon").forEach((ic, i) => { ic.hass = this._h; ic.stateObj = this._h.states[lists[i].id]; }); }
+    const s = this._h.states[this._sel], nm = s ? s.attributes.friendly_name || this._sel : "";
+    const add = r.querySelector(".add"); add.hidden = !this._has("add"); add.querySelector("input").placeholder = `Add to ${nm}…`;
+  }
+  _drawItems() {
+    const r = this._r; if (!r) return;
+    if (this._edit != null && r.querySelector(".ed")) return;   // don't redraw under someone typing
+    const s = this._h.states[this._sel], nm = s ? s.attributes.friendly_name || this._sel : "";
+    const all = this._items, act = (all || []).filter((i) => i.status !== "completed"), dn = (all || []).filter((i) => i.status === "completed");
+    r.querySelector(".ih").innerHTML = `${esc(nm)}<span class="r">${all ? `${act.length} to do · ${dn.length} done` : ""}</span><button class="nlp" data-act="newlist">+ New list</button>${this._ent(this._sel) && this._ent(this._sel).platform === "local_todo" ? `<button class="dlb" data-act="dlask">Delete list</button>` : ""}`;
+    const mv = this._has("move"), del = this._has("del");
+    const today = obYmd(new Date());
+    const row = (it) => this._edit === it.uid ? this._editor(it) : `<div class="it${it.status === "completed" ? " done" : ""}" data-uid="${esc(it.uid)}"${mv && it.status !== "completed" ? ' draggable="true"' : ""}>
+      ${mv && it.status !== "completed" ? '<span class="hd" title="Drag to reorder">⋮⋮</span>' : ""}<span class="cb" data-act="tick"></span>
+      <div class="tx" data-act="edit"><div class="s">${esc(it.summary)}${it.due ? `<span class="due${it.status !== "completed" && it.due.slice(0, 10) < today ? " late" : ""}">${obDM(new Date(it.due.length > 10 ? it.due : it.due + "T00:00:00"))}${it.due.length > 10 ? " " + it.due.slice(11, 16) : ""}</span>` : ""}</div>${it.description ? `<div class="d">${esc(it.description)}</div>` : ""}</div>
+      ${del ? '<span class="x" data-act="del" title="Delete">×</span>' : ""}</div>`;
+    r.querySelector(".il").innerHTML = !all ? `<div class="empty">Loading…</div>`
+      : (act.length ? act.map(row).join("") : `<div class="empty">Nothing to do on ${esc(nm)}.</div>`)
+      + (dn.length ? `<div class="sec2"><h3 class="fold${this._fold ? " open" : ""}" data-act="fold"><span class="ar">›</span>Completed ${dn.length}${del ? `<button class="clr" data-act="clear">Clear completed</button>` : ""}</h3>${this._fold ? dn.map(row).join("") : ""}</div>` : "");
+  }
+  _editor(it) {
+    const dueD = this._has("due"), dueT = this._has("duet"), withT = dueT && (!dueD || (it.due && it.due.length > 10));
+    const dv = it.due ? (withT ? (it.due.length > 10 ? it.due.slice(0, 16) : it.due + "T09:00") : it.due.slice(0, 10)) : "";
+    return `<div class="ed" data-uid="${esc(it.uid)}"><label>Item</label><input data-f="s" value="${esc(it.summary)}">
+      ${this._has("desc") ? `<label>Notes</label><textarea data-f="d">${esc(it.description || "")}</textarea>` : ""}
+      ${dueD || dueT ? `<label>Due</label><input data-f="due" type="${withT ? "datetime-local" : "date"}" value="${esc(dv)}">` : ""}
+      <div class="bt"><button class="sv" data-act="save">Save</button><button data-act="cancel">Cancel</button>${this._has("del") ? '<button class="dl" data-act="del">Delete</button>' : ""}</div></div>`;
+  }
+  _err(m) { const e = this._r.querySelector(".err"); e.textContent = m || ""; e.hidden = !m; if (m) { clearTimeout(this._et); this._et = setTimeout(() => { e.hidden = true; }, 8000); } }
+  _svc(svc, data) { this._err(""); return this._h.callService("todo", svc, data, { entity_id: this._sel }).catch((e) => { this._err("HA said: " + (e.message || e.code || e)); throw e; }); }
+  // entity registry entry (platform + config entry) per list, fetched once
+  _ent(id) {
+    this._ents = this._ents || {};
+    if (!(id in this._ents)) { this._ents[id] = null;
+      this._h.callWS({ type: "config/entity_registry/get", entity_id: id }).then((e) => { this._ents[id] = e; if (id === this._sel) { const k = this._edit; this._edit = null; this._drawItems(); this._edit = k; } }).catch(() => {}); }
+    return this._ents[id];
+  }
+  _dlShow(on) {
+    const f = this._r.querySelector(".dl-f"); f.hidden = !on; if (!on) return;
+    const s = this._h.states[this._sel], nm = s ? s.attributes.friendly_name || this._sel : "", n = (this._items || []).length;
+    f.querySelector(".q").innerHTML = `Delete <b>${esc(nm)}</b> and its ${n} item${n === 1 ? "" : "s"}? This can't be undone.`;
+  }
+  // his 03-12 "yes add delete list": removes the Local To-do list (its HA config entry) and everything on it
+  async _delList() {
+    const e = this._ents && this._ents[this._sel]; if (!e || e.platform !== "local_todo" || !e.config_entry_id) return;
+    const b = this._r.querySelector(".dl-f .go"); b.disabled = true; this._err("");
+    try {
+      const gone = this._sel; await this._h.callApi("DELETE", `config/config_entries/entry/${e.config_entry_id}`);
+      this._dlShow(false); this._unsubNow(); this._sel = null; delete this._ents[gone];
+      const rest = this._lists().filter((l) => l.id !== gone);
+      try { localStorage.removeItem("oaks-todo-sel"); } catch (x) {}
+      this._pick((rest.find((l) => l.c) || rest[0] || {}).id);
+    } catch (x) { this._err("HA said: " + (x.message || x.body?.message || x.code || x)); }
+    b.disabled = false;
+  }
+  _nlShow(on) { const f = this._r.querySelector(".nl-f"); f.hidden = !on; const i = f.querySelector("input"); if (on) { i.value = ""; i.focus(); } }
+  // his 03-12 "add new list option": HA creates a Local To-do list in the background (its own add-list flow, field todo_list_name); the card then opens it
+  async _mkList() {
+    const f = this._r.querySelector(".nl-f"), i = f.querySelector("input"), name = i.value.trim(); if (!name) return;
+    if (this._lists().some((l) => l.n.toLowerCase() === name.toLowerCase())) { this._err(`There is already a list called ${name}.`); return; }
+    const b = f.querySelector(".mk"); b.disabled = true; this._err("");
+    try {
+      const fl = await this._h.callApi("POST", "config/config_entries/flow", { handler: "local_todo", show_advanced_options: false });
+      const res = await this._h.callApi("POST", `config/config_entries/flow/${fl.flow_id}`, { todo_list_name: name });
+      if (res.type !== "create_entry") throw new Error(res.reason || (res.errors && Object.values(res.errors).join(", ")) || res.type);
+      this._known = new Set(this._lists().map((l) => l.id)); this._want = name; this._nlShow(false);
+    } catch (e) { this._err("HA said: " + (e.message || e.body?.message || e.code || e)); }
+    b.disabled = false;
+  }
+  _add() {
+    const i = this._r.querySelector(".add input"), v = i.value.trim(); if (!v) return;
+    i.value = ""; this._svc("add_item", { item: v }).catch(() => { i.value = v; });
+  }
+  _click(e) {
+    const t = e.target, s = t.closest("[data-sel]"); if (s) { this._pick(s.dataset.sel); return; }
+    const a = t.closest("[data-act]"); if (!a) return;
+    const row = t.closest("[data-uid]"), uid = row && row.dataset.uid, it = uid && (this._items || []).find((x) => x.uid === uid);
+    switch (a.dataset.act) {
+      case "tick": if (it) this._svc("update_item", { item: uid, status: it.status === "completed" ? "needs_action" : "completed" }); break;
+      case "edit": if (it && this._has("upd")) { const o = this._r.querySelector(".ed"); if (o) o.remove(); this._edit = uid; this._drawItems(); const f = this._r.querySelector(".ed input"); if (f) f.focus(); } break;
+      case "del": if (it) { this._edit = null; this._svc("remove_item", { item: [uid] }); this._drawItems(); } break;
+      case "fold": if (t.closest(".clr")) return; this._fold = !this._fold; this._drawItems(); break;
+      case "clear": this._svc("remove_completed_items", {}); break;
+      case "newlist": this._dlShow(false); this._nlShow(true); break;
+      case "dlask": this._nlShow(false); this._dlShow(true); break;
+      case "dlcancel": this._dlShow(false); break;
+      case "dllist": this._delList(); break;
+      case "nlcancel": this._nlShow(false); break;
+      case "mklist": this._mkList(); break;
+      case "cancel": this._edit = null; this._r.querySelector(".ed").remove(); this._drawItems(); break;
+      case "save": {
+        if (!it) break; const ed = t.closest(".ed"), val = (k) => { const f = ed.querySelector(`[data-f="${k}"]`); return f ? f.value : null; };
+        const d = { item: uid }, sm = (val("s") || "").trim(), ds = val("d"), du = val("due");
+        if (sm && sm !== it.summary) d.rename = sm;
+        if (ds != null && ds.trim() !== (it.description || "").trim()) d.description = ds.trim() || null;
+        if (du != null) { const was = it.due ? (du.includes("T") ? it.due.slice(0, 16) : it.due.slice(0, 10)) : "";
+          if (du !== was) { if (du.includes("T")) d.due_datetime = du ? du + ":00" : null; else d.due_date = du || null; } }
+        this._edit = null; ed.remove();
+        if (Object.keys(d).length > 1) this._svc("update_item", d).finally(() => this._drawItems()); else this._drawItems();
+        break; }
+    }
+  }
+  _dragInit() {
+    const il = () => this._r.querySelector(".il"); let from = null;
+    this._r.addEventListener("dragstart", (e) => { const r = e.target.closest && e.target.closest(".it[draggable]"); if (!r) return; from = r.dataset.uid; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", from); });
+    this._r.addEventListener("dragover", (e) => { const r = e.target.closest && e.target.closest(".it[draggable]"); if (!from || !r) return; e.preventDefault();
+      il().querySelectorAll(".over").forEach((x) => x !== r && x.classList.remove("over")); r.classList.add("over"); });
+    this._r.addEventListener("dragend", () => { from = null; il().querySelectorAll(".over").forEach((x) => x.classList.remove("over")); });
+    this._r.addEventListener("drop", (e) => {
+      const r = e.target.closest && e.target.closest(".it[draggable]"); if (!from || !r) return; e.preventDefault();
+      const to = r.dataset.uid, items = this._items || [], fi = items.findIndex((x) => x.uid === from), ti = items.findIndex((x) => x.uid === to); const mover = from; from = null;
+      if (fi < 0 || ti < 0 || fi === ti) return this._drawItems();
+      // dropped ON a row = goes where that row is: moving down → after it; moving up → after the one before it (null = top)
+      const prev = fi < ti ? to : (ti > 0 ? items[ti - 1].uid : null);
+      this._err(""); this._h.callWS({ type: "todo/item/move", entity_id: this._sel, uid: mover, previous_uid: prev || undefined })
+        .catch((er) => this._err("HA said: " + (er.message || er.code || er)));
+    });
+  }
+}
+customElements.define("oaks-todo-card", OaksTodoCard);
 // start
 if (FOLD) {
   let last = 0;

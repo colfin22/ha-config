@@ -22,7 +22,7 @@ const HV2 = {
   cams: [["Front Car", "image.cctv_last_alert_front_car"], ["Doorbell", "image.cctv_last_alert_doorbell"], ["Rear Door", "image.cctv_last_alert_rear_door"], ["Front Van", "image.cctv_last_alert_front_van"], ["Rear Shed", "image.cctv_last_alert_rear_shed"]],
   lists: [["todo.shopping_list", "Shopping"], ["todo.travel", "Travel"]],
   met: "https://www.met.ie/Open_Data/json/National.json",
-  nav: { weather: "/smart-home/weather-detail", climate: "/house-energy/climate", cctv: "/house-security/cctv", alarm: "/house-security/alarm", calendar: "/house-map/calendar", todo: "/todo", floorplan: "/house-map/floorplan", energy: "/house-energy/solar" },
+  nav: { weather: "/smart-home/weather-detail", climate: "/house-energy/climate", cctv: "/house-security/cctv", alarm: "/house-security/alarm", calendar: "/house-map/calendar", todo: "/house-map/todo", floorplan: "/house-map/floorplan", energy: "/house-energy/solar" },
 };
 (() => { if (document.getElementById("hv2-fonts")) return; const st = document.createElement("style"); st.id = "hv2-fonts";   // @font-face must live in the document, not a shadow root
   st.textContent = ["Thin:100", "Light:300", "Regular:400", "Medium:500"].map(w => { const [n, v] = w.split(":"); return `@font-face{font-family:HV2R;font-weight:${v};src:url(/static/fonts/roboto/Roboto-${n}.woff2) format("woff2")}`; }).join("");
