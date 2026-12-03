@@ -1,0 +1,2078 @@
+{
+  "version": 1,
+  "minor_version": 1,
+  "key": "lovelace.house_security",
+  "data": {
+    "config": {
+      "kiosk_mode": {
+        "hide_header": true
+      },
+      "views": [
+        {
+          "title": "CCTV",
+          "path": "cctv",
+          "icon": "mdi:cctv",
+          "type": "sections",
+          "max_columns": 3,
+          "sections": [
+            {
+              "type": "grid",
+              "column_span": 3,
+              "cards": [
+                {
+                  "type": "custom:cctv-page-card",
+                  "layout": "desktop",
+                  "grid_options": {
+                    "columns": "full"
+                  },
+                  "visibility": [
+                    {
+                      "condition": "screen",
+                      "media_query": "(min-width: 768px)"
+                    }
+                  ],
+                  "main": {
+                    "type": "custom:cctv-card",
+                    "instance_id": "frigate",
+                    "nvr": {
+                      "coral": "sensor.frigate_coral_inference_speed",
+                      "disk": "sensor.frigate_cctv_disk_usage",
+                      "uptime": "sensor.frigate_uptime",
+                      "cpu": "sensor.lxc_docker_frigate_107_cpu_used",
+                      "mem": "sensor.lxc_docker_frigate_107_memory_used",
+                      "mem_pct": "sensor.lxc_docker_frigate_107_memory_used_percentage"
+                    },
+                    "cameras": [
+                      {
+                        "entity": "camera.doorbell",
+                        "frigate": "Doorbell",
+                        "name": "Doorbell",
+                        "occupancy": "binary_sensor.doorbell_all_occupancy",
+                        "audio": true
+                      },
+                      {
+                        "entity": "camera.front_van",
+                        "frigate": "Front_Van",
+                        "name": "Front Van",
+                        "occupancy": "binary_sensor.front_van_all_occupancy"
+                      },
+                      {
+                        "entity": "camera.front_car",
+                        "frigate": "Front_Car",
+                        "name": "Front Car",
+                        "occupancy": "binary_sensor.front_car_all_occupancy"
+                      },
+                      {
+                        "entity": "camera.rear_door",
+                        "frigate": "Rear_Door",
+                        "name": "Rear Door",
+                        "occupancy": "binary_sensor.rear_door_all_occupancy"
+                      },
+                      {
+                        "entity": "camera.rear_shed",
+                        "frigate": "Rear_Shed",
+                        "name": "Rear Shed",
+                        "occupancy": "binary_sensor.rear_shed_all_occupancy"
+                      }
+                    ],
+                    "nav_buttons": true,
+                    "frigate_url": "https://cctv.colfin22.net",
+                    "publish_height": "cctv-live-height"
+                  },
+                  "side": {
+                    "type": "custom:cctv-where-card",
+                    "elements": [
+                      {
+                        "type": "custom:button-card",
+                        "entity": "image.cctv_last_alert_front_van",
+                        "name": "Front Van",
+                        "show_entity_picture": true,
+                        "show_state": false,
+                        "show_label": true,
+                        "show_icon": true,
+                        "label": "[[[ const s=states['sensor.cctv_last_alert_front_van']; if(!s||!s.attributes.review_id) return 'no alerts'; const d=new Date(s.state); const o={timeZone:'Europe/Dublin'}; const dd=d.toLocaleDateString('en-GB',{...o,day:'2-digit',month:'2-digit'}).replace('/','-'); const t=d.toLocaleTimeString('en-GB',{...o,hour:'2-digit',minute:'2-digit'}); return `${s.attributes.objects} · ${dd} ${t}`; ]]]",
+                        "tap_action": {
+                          "action": "javascript",
+                          "javascript": "[[[ const s=states['sensor.cctv_last_alert_front_van']; if(!s||!s.attributes.event_id) return; const o=document.createElement('div'); o.style.cssText='position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.88);display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:zoom-out'; const i=document.createElement('video'); i.poster=`/api/frigate/notifications/${s.attributes.event_id}/snapshot.jpg`; i.src=`/api/frigate/notifications/${s.attributes.event_id}/clip.mp4`; i.autoplay=true; i.muted=true; i.controls=true; i.playsInline=true; i.onerror=()=>{const g=document.createElement('img'); g.src=i.poster; g.style.cssText=i.style.cssText; i.replaceWith(g);}; i.style.cssText='max-width:95vw;max-height:88vh;border-radius:8px;box-shadow:0 8px 40px #000'; const c=document.createElement('div'); c.textContent='Front Van · '+s.attributes.objects+' · '+new Date(s.state).toLocaleString('en-GB',{timeZone:'Europe/Dublin',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).replace('/','-').replace(',',''); c.style.cssText='color:#cfd6e4;font:14px sans-serif;margin-top:10px'; o.append(i,c); const k=(e)=>{if(e.key==='Escape'){o.remove();document.removeEventListener('keydown',k);}}; o.onclick=(ev)=>{if(ev.target!==o)return;o.remove();document.removeEventListener('keydown',k);}; document.addEventListener('keydown',k); document.body.appendChild(o); ]]]"
+                        },
+                        "hold_action": {
+                          "action": "none"
+                        },
+                        "style": {
+                          "left": "17%",
+                          "top": "70px",
+                          "width": "30%"
+                        },
+                        "styles": {
+                          "card": [
+                            {
+                              "padding": "0"
+                            },
+                            {
+                              "border-radius": "8px"
+                            },
+                            {
+                              "overflow": "hidden"
+                            },
+                            {
+                              "background": "[[[ return hass.themes.darkMode ? '#121826' : '#ffffff'; ]]]"
+                            },
+                            {
+                              "border": "[[[ const s=states['sensor.cctv_last_alert_front_van']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? '2px solid #ffc94d' : (hass.themes.darkMode ? '2px solid #1d2740' : '2px solid #d3d9e4'); ]]]"
+                            }
+                          ],
+                          "grid": [
+                            {
+                              "grid-template-areas": "'\"i\" \"n\" \"l\"'"
+                            },
+                            {
+                              "grid-template-columns": "100%"
+                            },
+                            {
+                              "grid-template-rows": "auto auto auto"
+                            }
+                          ],
+                          "img_cell": [
+                            {
+                              "width": "100%"
+                            },
+                            {
+                              "height": "auto"
+                            },
+                            {
+                              "justify-content": "stretch"
+                            }
+                          ],
+                          "entity_picture": [
+                            {
+                              "width": "100%"
+                            },
+                            {
+                              "height": "auto"
+                            },
+                            {
+                              "aspect-ratio": "16/9"
+                            },
+                            {
+                              "object-fit": "cover"
+                            },
+                            {
+                              "border-radius": "0"
+                            },
+                            {
+                              "max-width": "none"
+                            },
+                            {
+                              "max-height": "none"
+                            }
+                          ],
+                          "name": [
+                            {
+                              "font-size": "11px"
+                            },
+                            {
+                              "font-weight": "600"
+                            },
+                            {
+                              "justify-self": "start"
+                            },
+                            {
+                              "padding": "3px 6px 0"
+                            },
+                            {
+                              "color": "[[[ const s=states['sensor.cctv_last_alert_front_van']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? (hass.themes.darkMode ? '#ffc94d' : '#935e00') : 'var(--primary-text-color)'; ]]]"
+                            }
+                          ],
+                          "label": [
+                            {
+                              "font-size": "10px"
+                            },
+                            {
+                              "justify-self": "start"
+                            },
+                            {
+                              "padding": "0 6px 4px"
+                            },
+                            {
+                              "color": "var(--secondary-text-color)"
+                            }
+                          ]
+                        },
+                        "size": "100%"
+                      },
+                      {
+                        "type": "custom:button-card",
+                        "entity": "image.cctv_last_alert_doorbell",
+                        "name": "Doorbell",
+                        "show_entity_picture": true,
+                        "show_state": false,
+                        "show_label": true,
+                        "show_icon": true,
+                        "label": "[[[ const s=states['sensor.cctv_last_alert_doorbell']; if(!s||!s.attributes.review_id) return 'no alerts'; const d=new Date(s.state); const o={timeZone:'Europe/Dublin'}; const dd=d.toLocaleDateString('en-GB',{...o,day:'2-digit',month:'2-digit'}).replace('/','-'); const t=d.toLocaleTimeString('en-GB',{...o,hour:'2-digit',minute:'2-digit'}); return `${s.attributes.objects} · ${dd} ${t}`; ]]]",
+                        "tap_action": {
+                          "action": "javascript",
+                          "javascript": "[[[ const s=states['sensor.cctv_last_alert_doorbell']; if(!s||!s.attributes.event_id) return; const o=document.createElement('div'); o.style.cssText='position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.88);display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:zoom-out'; const i=document.createElement('video'); i.poster=`/api/frigate/notifications/${s.attributes.event_id}/snapshot.jpg`; i.src=`/api/frigate/notifications/${s.attributes.event_id}/clip.mp4`; i.autoplay=true; i.muted=true; i.controls=true; i.playsInline=true; i.onerror=()=>{const g=document.createElement('img'); g.src=i.poster; g.style.cssText=i.style.cssText; i.replaceWith(g);}; i.style.cssText='max-width:95vw;max-height:88vh;border-radius:8px;box-shadow:0 8px 40px #000'; const c=document.createElement('div'); c.textContent='Doorbell · '+s.attributes.objects+' · '+new Date(s.state).toLocaleString('en-GB',{timeZone:'Europe/Dublin',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).replace('/','-').replace(',',''); c.style.cssText='color:#cfd6e4;font:14px sans-serif;margin-top:10px'; o.append(i,c); const k=(e)=>{if(e.key==='Escape'){o.remove();document.removeEventListener('keydown',k);}}; o.onclick=(ev)=>{if(ev.target!==o)return;o.remove();document.removeEventListener('keydown',k);}; document.addEventListener('keydown',k); document.body.appendChild(o); ]]]"
+                        },
+                        "hold_action": {
+                          "action": "none"
+                        },
+                        "style": {
+                          "left": "50%",
+                          "top": "70px",
+                          "width": "30%"
+                        },
+                        "styles": {
+                          "card": [
+                            {
+                              "padding": "0"
+                            },
+                            {
+                              "border-radius": "8px"
+                            },
+                            {
+                              "overflow": "hidden"
+                            },
+                            {
+                              "background": "[[[ return hass.themes.darkMode ? '#121826' : '#ffffff'; ]]]"
+                            },
+                            {
+                              "border": "[[[ const s=states['sensor.cctv_last_alert_doorbell']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? '2px solid #ffc94d' : (hass.themes.darkMode ? '2px solid #1d2740' : '2px solid #d3d9e4'); ]]]"
+                            }
+                          ],
+                          "grid": [
+                            {
+                              "grid-template-areas": "'\"i\" \"n\" \"l\"'"
+                            },
+                            {
+                              "grid-template-columns": "100%"
+                            },
+                            {
+                              "grid-template-rows": "auto auto auto"
+                            }
+                          ],
+                          "img_cell": [
+                            {
+                              "width": "100%"
+                            },
+                            {
+                              "height": "auto"
+                            },
+                            {
+                              "justify-content": "stretch"
+                            }
+                          ],
+                          "entity_picture": [
+                            {
+                              "width": "100%"
+                            },
+                            {
+                              "height": "auto"
+                            },
+                            {
+                              "aspect-ratio": "16/9"
+                            },
+                            {
+                              "object-fit": "cover"
+                            },
+                            {
+                              "border-radius": "0"
+                            },
+                            {
+                              "max-width": "none"
+                            },
+                            {
+                              "max-height": "none"
+                            }
+                          ],
+                          "name": [
+                            {
+                              "font-size": "11px"
+                            },
+                            {
+                              "font-weight": "600"
+                            },
+                            {
+                              "justify-self": "start"
+                            },
+                            {
+                              "padding": "3px 6px 0"
+                            },
+                            {
+                              "color": "[[[ const s=states['sensor.cctv_last_alert_doorbell']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? (hass.themes.darkMode ? '#ffc94d' : '#935e00') : 'var(--primary-text-color)'; ]]]"
+                            }
+                          ],
+                          "label": [
+                            {
+                              "font-size": "10px"
+                            },
+                            {
+                              "justify-self": "start"
+                            },
+                            {
+                              "padding": "0 6px 4px"
+                            },
+                            {
+                              "color": "var(--secondary-text-color)"
+                            }
+                          ]
+                        },
+                        "size": "100%"
+                      },
+                      {
+                        "type": "custom:button-card",
+                        "entity": "image.cctv_last_alert_front_car",
+                        "name": "Front Car",
+                        "show_entity_picture": true,
+                        "show_state": false,
+                        "show_label": true,
+                        "show_icon": true,
+                        "label": "[[[ const s=states['sensor.cctv_last_alert_front_car']; if(!s||!s.attributes.review_id) return 'no alerts'; const d=new Date(s.state); const o={timeZone:'Europe/Dublin'}; const dd=d.toLocaleDateString('en-GB',{...o,day:'2-digit',month:'2-digit'}).replace('/','-'); const t=d.toLocaleTimeString('en-GB',{...o,hour:'2-digit',minute:'2-digit'}); return `${s.attributes.objects} · ${dd} ${t}`; ]]]",
+                        "tap_action": {
+                          "action": "javascript",
+                          "javascript": "[[[ const s=states['sensor.cctv_last_alert_front_car']; if(!s||!s.attributes.event_id) return; const o=document.createElement('div'); o.style.cssText='position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.88);display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:zoom-out'; const i=document.createElement('video'); i.poster=`/api/frigate/notifications/${s.attributes.event_id}/snapshot.jpg`; i.src=`/api/frigate/notifications/${s.attributes.event_id}/clip.mp4`; i.autoplay=true; i.muted=true; i.controls=true; i.playsInline=true; i.onerror=()=>{const g=document.createElement('img'); g.src=i.poster; g.style.cssText=i.style.cssText; i.replaceWith(g);}; i.style.cssText='max-width:95vw;max-height:88vh;border-radius:8px;box-shadow:0 8px 40px #000'; const c=document.createElement('div'); c.textContent='Front Car · '+s.attributes.objects+' · '+new Date(s.state).toLocaleString('en-GB',{timeZone:'Europe/Dublin',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).replace('/','-').replace(',',''); c.style.cssText='color:#cfd6e4;font:14px sans-serif;margin-top:10px'; o.append(i,c); const k=(e)=>{if(e.key==='Escape'){o.remove();document.removeEventListener('keydown',k);}}; o.onclick=(ev)=>{if(ev.target!==o)return;o.remove();document.removeEventListener('keydown',k);}; document.addEventListener('keydown',k); document.body.appendChild(o); ]]]"
+                        },
+                        "hold_action": {
+                          "action": "none"
+                        },
+                        "style": {
+                          "left": "83%",
+                          "top": "70px",
+                          "width": "30%"
+                        },
+                        "styles": {
+                          "card": [
+                            {
+                              "padding": "0"
+                            },
+                            {
+                              "border-radius": "8px"
+                            },
+                            {
+                              "overflow": "hidden"
+                            },
+                            {
+                              "background": "[[[ return hass.themes.darkMode ? '#121826' : '#ffffff'; ]]]"
+                            },
+                            {
+                              "border": "[[[ const s=states['sensor.cctv_last_alert_front_car']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? '2px solid #ffc94d' : (hass.themes.darkMode ? '2px solid #1d2740' : '2px solid #d3d9e4'); ]]]"
+                            }
+                          ],
+                          "grid": [
+                            {
+                              "grid-template-areas": "'\"i\" \"n\" \"l\"'"
+                            },
+                            {
+                              "grid-template-columns": "100%"
+                            },
+                            {
+                              "grid-template-rows": "auto auto auto"
+                            }
+                          ],
+                          "img_cell": [
+                            {
+                              "width": "100%"
+                            },
+                            {
+                              "height": "auto"
+                            },
+                            {
+                              "justify-content": "stretch"
+                            }
+                          ],
+                          "entity_picture": [
+                            {
+                              "width": "100%"
+                            },
+                            {
+                              "height": "auto"
+                            },
+                            {
+                              "aspect-ratio": "16/9"
+                            },
+                            {
+                              "object-fit": "cover"
+                            },
+                            {
+                              "border-radius": "0"
+                            },
+                            {
+                              "max-width": "none"
+                            },
+                            {
+                              "max-height": "none"
+                            }
+                          ],
+                          "name": [
+                            {
+                              "font-size": "11px"
+                            },
+                            {
+                              "font-weight": "600"
+                            },
+                            {
+                              "justify-self": "start"
+                            },
+                            {
+                              "padding": "3px 6px 0"
+                            },
+                            {
+                              "color": "[[[ const s=states['sensor.cctv_last_alert_front_car']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? (hass.themes.darkMode ? '#ffc94d' : '#935e00') : 'var(--primary-text-color)'; ]]]"
+                            }
+                          ],
+                          "label": [
+                            {
+                              "font-size": "10px"
+                            },
+                            {
+                              "justify-self": "start"
+                            },
+                            {
+                              "padding": "0 6px 4px"
+                            },
+                            {
+                              "color": "var(--secondary-text-color)"
+                            }
+                          ]
+                        },
+                        "size": "100%"
+                      },
+                      {
+                        "type": "custom:button-card",
+                        "entity": "image.cctv_last_alert_rear_door",
+                        "name": "Rear Door",
+                        "show_entity_picture": true,
+                        "show_state": false,
+                        "show_label": true,
+                        "show_icon": true,
+                        "label": "[[[ const s=states['sensor.cctv_last_alert_rear_door']; if(!s||!s.attributes.review_id) return 'no alerts'; const d=new Date(s.state); const o={timeZone:'Europe/Dublin'}; const dd=d.toLocaleDateString('en-GB',{...o,day:'2-digit',month:'2-digit'}).replace('/','-'); const t=d.toLocaleTimeString('en-GB',{...o,hour:'2-digit',minute:'2-digit'}); return `${s.attributes.objects} · ${dd} ${t}`; ]]]",
+                        "tap_action": {
+                          "action": "javascript",
+                          "javascript": "[[[ const s=states['sensor.cctv_last_alert_rear_door']; if(!s||!s.attributes.event_id) return; const o=document.createElement('div'); o.style.cssText='position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.88);display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:zoom-out'; const i=document.createElement('video'); i.poster=`/api/frigate/notifications/${s.attributes.event_id}/snapshot.jpg`; i.src=`/api/frigate/notifications/${s.attributes.event_id}/clip.mp4`; i.autoplay=true; i.muted=true; i.controls=true; i.playsInline=true; i.onerror=()=>{const g=document.createElement('img'); g.src=i.poster; g.style.cssText=i.style.cssText; i.replaceWith(g);}; i.style.cssText='max-width:95vw;max-height:88vh;border-radius:8px;box-shadow:0 8px 40px #000'; const c=document.createElement('div'); c.textContent='Rear Door · '+s.attributes.objects+' · '+new Date(s.state).toLocaleString('en-GB',{timeZone:'Europe/Dublin',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).replace('/','-').replace(',',''); c.style.cssText='color:#cfd6e4;font:14px sans-serif;margin-top:10px'; o.append(i,c); const k=(e)=>{if(e.key==='Escape'){o.remove();document.removeEventListener('keydown',k);}}; o.onclick=(ev)=>{if(ev.target!==o)return;o.remove();document.removeEventListener('keydown',k);}; document.addEventListener('keydown',k); document.body.appendChild(o); ]]]"
+                        },
+                        "hold_action": {
+                          "action": "none"
+                        },
+                        "style": {
+                          "left": "17%",
+                          "top": "calc(100% - 70px)",
+                          "width": "30%"
+                        },
+                        "styles": {
+                          "card": [
+                            {
+                              "padding": "0"
+                            },
+                            {
+                              "border-radius": "8px"
+                            },
+                            {
+                              "overflow": "hidden"
+                            },
+                            {
+                              "background": "[[[ return hass.themes.darkMode ? '#121826' : '#ffffff'; ]]]"
+                            },
+                            {
+                              "border": "[[[ const s=states['sensor.cctv_last_alert_rear_door']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? '2px solid #ffc94d' : (hass.themes.darkMode ? '2px solid #1d2740' : '2px solid #d3d9e4'); ]]]"
+                            }
+                          ],
+                          "grid": [
+                            {
+                              "grid-template-areas": "'\"i\" \"n\" \"l\"'"
+                            },
+                            {
+                              "grid-template-columns": "100%"
+                            },
+                            {
+                              "grid-template-rows": "auto auto auto"
+                            }
+                          ],
+                          "img_cell": [
+                            {
+                              "width": "100%"
+                            },
+                            {
+                              "height": "auto"
+                            },
+                            {
+                              "justify-content": "stretch"
+                            }
+                          ],
+                          "entity_picture": [
+                            {
+                              "width": "100%"
+                            },
+                            {
+                              "height": "auto"
+                            },
+                            {
+                              "aspect-ratio": "16/9"
+                            },
+                            {
+                              "object-fit": "cover"
+                            },
+                            {
+                              "border-radius": "0"
+                            },
+                            {
+                              "max-width": "none"
+                            },
+                            {
+                              "max-height": "none"
+                            }
+                          ],
+                          "name": [
+                            {
+                              "font-size": "11px"
+                            },
+                            {
+                              "font-weight": "600"
+                            },
+                            {
+                              "justify-self": "start"
+                            },
+                            {
+                              "padding": "3px 6px 0"
+                            },
+                            {
+                              "color": "[[[ const s=states['sensor.cctv_last_alert_rear_door']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? (hass.themes.darkMode ? '#ffc94d' : '#935e00') : 'var(--primary-text-color)'; ]]]"
+                            }
+                          ],
+                          "label": [
+                            {
+                              "font-size": "10px"
+                            },
+                            {
+                              "justify-self": "start"
+                            },
+                            {
+                              "padding": "0 6px 4px"
+                            },
+                            {
+                              "color": "var(--secondary-text-color)"
+                            }
+                          ]
+                        },
+                        "size": "100%"
+                      },
+                      {
+                        "type": "custom:button-card",
+                        "entity": "image.cctv_last_alert_rear_shed",
+                        "name": "Rear Shed",
+                        "show_entity_picture": true,
+                        "show_state": false,
+                        "show_label": true,
+                        "show_icon": true,
+                        "label": "[[[ const s=states['sensor.cctv_last_alert_rear_shed']; if(!s||!s.attributes.review_id) return 'no alerts'; const d=new Date(s.state); const o={timeZone:'Europe/Dublin'}; const dd=d.toLocaleDateString('en-GB',{...o,day:'2-digit',month:'2-digit'}).replace('/','-'); const t=d.toLocaleTimeString('en-GB',{...o,hour:'2-digit',minute:'2-digit'}); return `${s.attributes.objects} · ${dd} ${t}`; ]]]",
+                        "tap_action": {
+                          "action": "javascript",
+                          "javascript": "[[[ const s=states['sensor.cctv_last_alert_rear_shed']; if(!s||!s.attributes.event_id) return; const o=document.createElement('div'); o.style.cssText='position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.88);display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:zoom-out'; const i=document.createElement('video'); i.poster=`/api/frigate/notifications/${s.attributes.event_id}/snapshot.jpg`; i.src=`/api/frigate/notifications/${s.attributes.event_id}/clip.mp4`; i.autoplay=true; i.muted=true; i.controls=true; i.playsInline=true; i.onerror=()=>{const g=document.createElement('img'); g.src=i.poster; g.style.cssText=i.style.cssText; i.replaceWith(g);}; i.style.cssText='max-width:95vw;max-height:88vh;border-radius:8px;box-shadow:0 8px 40px #000'; const c=document.createElement('div'); c.textContent='Rear Shed · '+s.attributes.objects+' · '+new Date(s.state).toLocaleString('en-GB',{timeZone:'Europe/Dublin',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).replace('/','-').replace(',',''); c.style.cssText='color:#cfd6e4;font:14px sans-serif;margin-top:10px'; o.append(i,c); const k=(e)=>{if(e.key==='Escape'){o.remove();document.removeEventListener('keydown',k);}}; o.onclick=(ev)=>{if(ev.target!==o)return;o.remove();document.removeEventListener('keydown',k);}; document.addEventListener('keydown',k); document.body.appendChild(o); ]]]"
+                        },
+                        "hold_action": {
+                          "action": "none"
+                        },
+                        "style": {
+                          "left": "83%",
+                          "top": "calc(100% - 70px)",
+                          "width": "30%"
+                        },
+                        "styles": {
+                          "card": [
+                            {
+                              "padding": "0"
+                            },
+                            {
+                              "border-radius": "8px"
+                            },
+                            {
+                              "overflow": "hidden"
+                            },
+                            {
+                              "background": "[[[ return hass.themes.darkMode ? '#121826' : '#ffffff'; ]]]"
+                            },
+                            {
+                              "border": "[[[ const s=states['sensor.cctv_last_alert_rear_shed']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? '2px solid #ffc94d' : (hass.themes.darkMode ? '2px solid #1d2740' : '2px solid #d3d9e4'); ]]]"
+                            }
+                          ],
+                          "grid": [
+                            {
+                              "grid-template-areas": "'\"i\" \"n\" \"l\"'"
+                            },
+                            {
+                              "grid-template-columns": "100%"
+                            },
+                            {
+                              "grid-template-rows": "auto auto auto"
+                            }
+                          ],
+                          "img_cell": [
+                            {
+                              "width": "100%"
+                            },
+                            {
+                              "height": "auto"
+                            },
+                            {
+                              "justify-content": "stretch"
+                            }
+                          ],
+                          "entity_picture": [
+                            {
+                              "width": "100%"
+                            },
+                            {
+                              "height": "auto"
+                            },
+                            {
+                              "aspect-ratio": "16/9"
+                            },
+                            {
+                              "object-fit": "cover"
+                            },
+                            {
+                              "border-radius": "0"
+                            },
+                            {
+                              "max-width": "none"
+                            },
+                            {
+                              "max-height": "none"
+                            }
+                          ],
+                          "name": [
+                            {
+                              "font-size": "11px"
+                            },
+                            {
+                              "font-weight": "600"
+                            },
+                            {
+                              "justify-self": "start"
+                            },
+                            {
+                              "padding": "3px 6px 0"
+                            },
+                            {
+                              "color": "[[[ const s=states['sensor.cctv_last_alert_rear_shed']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? (hass.themes.darkMode ? '#ffc94d' : '#935e00') : 'var(--primary-text-color)'; ]]]"
+                            }
+                          ],
+                          "label": [
+                            {
+                              "font-size": "10px"
+                            },
+                            {
+                              "justify-self": "start"
+                            },
+                            {
+                              "padding": "0 6px 4px"
+                            },
+                            {
+                              "color": "var(--secondary-text-color)"
+                            }
+                          ]
+                        },
+                        "size": "100%"
+                      }
+                    ]
+                  },
+                  "bottom": {
+                    "type": "custom:cctv-strip-card",
+                    "layout": "desktop"
+                  }
+                },
+                {
+                  "type": "custom:cctv-page-card",
+                  "layout": "phone",
+                  "grid_options": {
+                    "columns": "full"
+                  },
+                  "visibility": [
+                    {
+                      "condition": "screen",
+                      "media_query": "(max-width: 767px)"
+                    }
+                  ],
+                  "main": {
+                    "type": "custom:cctv-card",
+                    "instance_id": "frigate",
+                    "cameras": [
+                      {
+                        "entity": "camera.doorbell",
+                        "frigate": "Doorbell",
+                        "name": "Doorbell",
+                        "occupancy": "binary_sensor.doorbell_all_occupancy",
+                        "audio": true
+                      },
+                      {
+                        "entity": "camera.front_van",
+                        "frigate": "Front_Van",
+                        "name": "Front Van",
+                        "occupancy": "binary_sensor.front_van_all_occupancy",
+                        "sub": "Front_Van_sub"
+                      },
+                      {
+                        "entity": "camera.front_car",
+                        "frigate": "Front_Car",
+                        "name": "Front Car",
+                        "occupancy": "binary_sensor.front_car_all_occupancy",
+                        "sub": "Front_Car_sub"
+                      },
+                      {
+                        "entity": "camera.rear_door",
+                        "frigate": "Rear_Door",
+                        "name": "Rear Door",
+                        "occupancy": "binary_sensor.rear_door_all_occupancy",
+                        "sub": "Rear_Door_sub"
+                      },
+                      {
+                        "entity": "camera.rear_shed",
+                        "frigate": "Rear_Shed",
+                        "name": "Rear Shed",
+                        "occupancy": "binary_sensor.rear_shed_all_occupancy",
+                        "sub": "Rear_Shed_sub"
+                      }
+                    ],
+                    "columns": 2,
+                    "layout": "strip",
+                    "nav_buttons": true,
+                    "quality_by_size": true,
+                    "big_first": true,
+                    "frigate_url": "https://cctv.colfin22.net"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "grid",
+              "visibility": [
+                {
+                  "condition": "screen",
+                  "media_query": "(max-width: 0px)"
+                }
+              ],
+              "cards": [
+                {
+                  "type": "custom:advanced-camera-card",
+                  "grid_options": {
+                    "columns": "full"
+                  },
+                  "visibility": [
+                    {
+                      "condition": "screen",
+                      "media_query": "(max-width: 0px)"
+                    }
+                  ],
+                  "cameras": [
+                    {
+                      "camera_entity": "camera.doorbell",
+                      "dimensions": {
+                        "aspect_ratio": "16:9",
+                        "layout": {
+                          "fit": "cover"
+                        }
+                      }
+                    },
+                    {
+                      "camera_entity": "camera.front_van",
+                      "dimensions": {
+                        "aspect_ratio": "16:9",
+                        "layout": {
+                          "fit": "cover"
+                        }
+                      }
+                    },
+                    {
+                      "camera_entity": "camera.front_car",
+                      "dimensions": {
+                        "aspect_ratio": "16:9",
+                        "layout": {
+                          "fit": "cover"
+                        }
+                      }
+                    },
+                    {
+                      "camera_entity": "camera.rear_door",
+                      "dimensions": {
+                        "aspect_ratio": "16:9",
+                        "layout": {
+                          "fit": "cover"
+                        }
+                      }
+                    },
+                    {
+                      "camera_entity": "camera.rear_shed",
+                      "dimensions": {
+                        "aspect_ratio": "16:9",
+                        "layout": {
+                          "fit": "cover"
+                        }
+                      }
+                    }
+                  ],
+                  "live": {
+                    "display": {
+                      "mode": "grid",
+                      "grid_columns": 3
+                    },
+                    "controls": {
+                      "timeline": {
+                        "mode": "below",
+                        "window_seconds": 21600,
+                        "format": {
+                          "24h": true
+                        }
+                      },
+                      "thumbnails": {
+                        "mode": "below",
+                        "show_details": true
+                      }
+                    }
+                  },
+                  "menu": {
+                    "buttons": {
+                      "live": {
+                        "permanent": true,
+                        "priority": 90
+                      },
+                      "iris": {
+                        "permanent": true
+                      }
+                    }
+                  },
+                  "view": {
+                    "interaction_seconds": 60,
+                    "default_reset": {
+                      "after_interaction": true
+                    }
+                  },
+                  "overrides": [
+                    {
+                      "conditions": [
+                        {
+                          "condition": "screen",
+                          "media_query": "(max-width: 767px)"
+                        }
+                      ],
+                      "set": {
+                        "live.display.grid_columns": 2
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "grid",
+              "cards": [
+                {
+                  "type": "picture-elements",
+                  "grid_options": {
+                    "columns": "full"
+                  },
+                  "image": "/local/cctv_map.png?v=3",
+                  "elements": [
+                    {
+                      "type": "custom:button-card",
+                      "entity": "image.cctv_last_alert_front_van",
+                      "name": "Front Van",
+                      "show_entity_picture": true,
+                      "show_state": false,
+                      "show_label": true,
+                      "show_icon": true,
+                      "label": "[[[ const s=states['sensor.cctv_last_alert_front_van']; if(!s||!s.attributes.review_id) return 'no alerts'; const d=new Date(s.state); const o={timeZone:'Europe/Dublin'}; const dd=d.toLocaleDateString('en-GB',{...o,day:'2-digit',month:'2-digit'}).replace('/','-'); const t=d.toLocaleTimeString('en-GB',{...o,hour:'2-digit',minute:'2-digit'}); return `${s.attributes.objects} · ${dd} ${t}`; ]]]",
+                      "tap_action": {
+                        "action": "url",
+                        "url_path": "[[[ const s=states['sensor.cctv_last_alert_front_van']; return (s&&s.attributes.event_id) ? `/api/frigate/notifications/${s.attributes.event_id}/clip.mp4` : '/smart-home/cctv'; ]]]"
+                      },
+                      "hold_action": {
+                        "action": "more-info"
+                      },
+                      "style": {
+                        "left": "17%",
+                        "top": "9.4%",
+                        "width": "30%"
+                      },
+                      "styles": {
+                        "card": [
+                          {
+                            "padding": "0"
+                          },
+                          {
+                            "border-radius": "8px"
+                          },
+                          {
+                            "overflow": "hidden"
+                          },
+                          {
+                            "background": "#121826"
+                          },
+                          {
+                            "border": "[[[ const s=states['sensor.cctv_last_alert_front_van']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? '2px solid #ffc94d' : '2px solid #1d2740'; ]]]"
+                          }
+                        ],
+                        "grid": [
+                          {
+                            "grid-template-areas": "'\"i\" \"n\" \"l\"'"
+                          },
+                          {
+                            "grid-template-columns": "100%"
+                          },
+                          {
+                            "grid-template-rows": "auto auto auto"
+                          }
+                        ],
+                        "img_cell": [
+                          {
+                            "width": "100%"
+                          },
+                          {
+                            "height": "auto"
+                          },
+                          {
+                            "justify-content": "stretch"
+                          }
+                        ],
+                        "entity_picture": [
+                          {
+                            "width": "100%"
+                          },
+                          {
+                            "height": "auto"
+                          },
+                          {
+                            "aspect-ratio": "16/9"
+                          },
+                          {
+                            "object-fit": "cover"
+                          },
+                          {
+                            "border-radius": "0"
+                          },
+                          {
+                            "max-width": "none"
+                          },
+                          {
+                            "max-height": "none"
+                          }
+                        ],
+                        "name": [
+                          {
+                            "font-size": "11px"
+                          },
+                          {
+                            "font-weight": "600"
+                          },
+                          {
+                            "justify-self": "start"
+                          },
+                          {
+                            "padding": "3px 6px 0"
+                          },
+                          {
+                            "color": "[[[ const s=states['sensor.cctv_last_alert_front_van']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? '#ffc94d' : 'var(--primary-text-color)'; ]]]"
+                          }
+                        ],
+                        "label": [
+                          {
+                            "font-size": "10px"
+                          },
+                          {
+                            "justify-self": "start"
+                          },
+                          {
+                            "padding": "0 6px 4px"
+                          },
+                          {
+                            "color": "var(--secondary-text-color)"
+                          }
+                        ]
+                      },
+                      "size": "100%"
+                    },
+                    {
+                      "type": "custom:button-card",
+                      "entity": "image.cctv_last_alert_doorbell",
+                      "name": "Doorbell",
+                      "show_entity_picture": true,
+                      "show_state": false,
+                      "show_label": true,
+                      "show_icon": true,
+                      "label": "[[[ const s=states['sensor.cctv_last_alert_doorbell']; if(!s||!s.attributes.review_id) return 'no alerts'; const d=new Date(s.state); const o={timeZone:'Europe/Dublin'}; const dd=d.toLocaleDateString('en-GB',{...o,day:'2-digit',month:'2-digit'}).replace('/','-'); const t=d.toLocaleTimeString('en-GB',{...o,hour:'2-digit',minute:'2-digit'}); return `${s.attributes.objects} · ${dd} ${t}`; ]]]",
+                      "tap_action": {
+                        "action": "url",
+                        "url_path": "[[[ const s=states['sensor.cctv_last_alert_doorbell']; return (s&&s.attributes.event_id) ? `/api/frigate/notifications/${s.attributes.event_id}/clip.mp4` : '/smart-home/cctv'; ]]]"
+                      },
+                      "hold_action": {
+                        "action": "more-info"
+                      },
+                      "style": {
+                        "left": "50%",
+                        "top": "9.4%",
+                        "width": "30%"
+                      },
+                      "styles": {
+                        "card": [
+                          {
+                            "padding": "0"
+                          },
+                          {
+                            "border-radius": "8px"
+                          },
+                          {
+                            "overflow": "hidden"
+                          },
+                          {
+                            "background": "#121826"
+                          },
+                          {
+                            "border": "[[[ const s=states['sensor.cctv_last_alert_doorbell']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? '2px solid #ffc94d' : '2px solid #1d2740'; ]]]"
+                          }
+                        ],
+                        "grid": [
+                          {
+                            "grid-template-areas": "'\"i\" \"n\" \"l\"'"
+                          },
+                          {
+                            "grid-template-columns": "100%"
+                          },
+                          {
+                            "grid-template-rows": "auto auto auto"
+                          }
+                        ],
+                        "img_cell": [
+                          {
+                            "width": "100%"
+                          },
+                          {
+                            "height": "auto"
+                          },
+                          {
+                            "justify-content": "stretch"
+                          }
+                        ],
+                        "entity_picture": [
+                          {
+                            "width": "100%"
+                          },
+                          {
+                            "height": "auto"
+                          },
+                          {
+                            "aspect-ratio": "16/9"
+                          },
+                          {
+                            "object-fit": "cover"
+                          },
+                          {
+                            "border-radius": "0"
+                          },
+                          {
+                            "max-width": "none"
+                          },
+                          {
+                            "max-height": "none"
+                          }
+                        ],
+                        "name": [
+                          {
+                            "font-size": "11px"
+                          },
+                          {
+                            "font-weight": "600"
+                          },
+                          {
+                            "justify-self": "start"
+                          },
+                          {
+                            "padding": "3px 6px 0"
+                          },
+                          {
+                            "color": "[[[ const s=states['sensor.cctv_last_alert_doorbell']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? '#ffc94d' : 'var(--primary-text-color)'; ]]]"
+                          }
+                        ],
+                        "label": [
+                          {
+                            "font-size": "10px"
+                          },
+                          {
+                            "justify-self": "start"
+                          },
+                          {
+                            "padding": "0 6px 4px"
+                          },
+                          {
+                            "color": "var(--secondary-text-color)"
+                          }
+                        ]
+                      },
+                      "size": "100%"
+                    },
+                    {
+                      "type": "custom:button-card",
+                      "entity": "image.cctv_last_alert_front_car",
+                      "name": "Front Car",
+                      "show_entity_picture": true,
+                      "show_state": false,
+                      "show_label": true,
+                      "show_icon": true,
+                      "label": "[[[ const s=states['sensor.cctv_last_alert_front_car']; if(!s||!s.attributes.review_id) return 'no alerts'; const d=new Date(s.state); const o={timeZone:'Europe/Dublin'}; const dd=d.toLocaleDateString('en-GB',{...o,day:'2-digit',month:'2-digit'}).replace('/','-'); const t=d.toLocaleTimeString('en-GB',{...o,hour:'2-digit',minute:'2-digit'}); return `${s.attributes.objects} · ${dd} ${t}`; ]]]",
+                      "tap_action": {
+                        "action": "url",
+                        "url_path": "[[[ const s=states['sensor.cctv_last_alert_front_car']; return (s&&s.attributes.event_id) ? `/api/frigate/notifications/${s.attributes.event_id}/clip.mp4` : '/smart-home/cctv'; ]]]"
+                      },
+                      "hold_action": {
+                        "action": "more-info"
+                      },
+                      "style": {
+                        "left": "83%",
+                        "top": "9.4%",
+                        "width": "30%"
+                      },
+                      "styles": {
+                        "card": [
+                          {
+                            "padding": "0"
+                          },
+                          {
+                            "border-radius": "8px"
+                          },
+                          {
+                            "overflow": "hidden"
+                          },
+                          {
+                            "background": "#121826"
+                          },
+                          {
+                            "border": "[[[ const s=states['sensor.cctv_last_alert_front_car']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? '2px solid #ffc94d' : '2px solid #1d2740'; ]]]"
+                          }
+                        ],
+                        "grid": [
+                          {
+                            "grid-template-areas": "'\"i\" \"n\" \"l\"'"
+                          },
+                          {
+                            "grid-template-columns": "100%"
+                          },
+                          {
+                            "grid-template-rows": "auto auto auto"
+                          }
+                        ],
+                        "img_cell": [
+                          {
+                            "width": "100%"
+                          },
+                          {
+                            "height": "auto"
+                          },
+                          {
+                            "justify-content": "stretch"
+                          }
+                        ],
+                        "entity_picture": [
+                          {
+                            "width": "100%"
+                          },
+                          {
+                            "height": "auto"
+                          },
+                          {
+                            "aspect-ratio": "16/9"
+                          },
+                          {
+                            "object-fit": "cover"
+                          },
+                          {
+                            "border-radius": "0"
+                          },
+                          {
+                            "max-width": "none"
+                          },
+                          {
+                            "max-height": "none"
+                          }
+                        ],
+                        "name": [
+                          {
+                            "font-size": "11px"
+                          },
+                          {
+                            "font-weight": "600"
+                          },
+                          {
+                            "justify-self": "start"
+                          },
+                          {
+                            "padding": "3px 6px 0"
+                          },
+                          {
+                            "color": "[[[ const s=states['sensor.cctv_last_alert_front_car']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? '#ffc94d' : 'var(--primary-text-color)'; ]]]"
+                          }
+                        ],
+                        "label": [
+                          {
+                            "font-size": "10px"
+                          },
+                          {
+                            "justify-self": "start"
+                          },
+                          {
+                            "padding": "0 6px 4px"
+                          },
+                          {
+                            "color": "var(--secondary-text-color)"
+                          }
+                        ]
+                      },
+                      "size": "100%"
+                    },
+                    {
+                      "type": "custom:button-card",
+                      "entity": "image.cctv_last_alert_rear_door",
+                      "name": "Rear Door",
+                      "show_entity_picture": true,
+                      "show_state": false,
+                      "show_label": true,
+                      "show_icon": true,
+                      "label": "[[[ const s=states['sensor.cctv_last_alert_rear_door']; if(!s||!s.attributes.review_id) return 'no alerts'; const d=new Date(s.state); const o={timeZone:'Europe/Dublin'}; const dd=d.toLocaleDateString('en-GB',{...o,day:'2-digit',month:'2-digit'}).replace('/','-'); const t=d.toLocaleTimeString('en-GB',{...o,hour:'2-digit',minute:'2-digit'}); return `${s.attributes.objects} · ${dd} ${t}`; ]]]",
+                      "tap_action": {
+                        "action": "url",
+                        "url_path": "[[[ const s=states['sensor.cctv_last_alert_rear_door']; return (s&&s.attributes.event_id) ? `/api/frigate/notifications/${s.attributes.event_id}/clip.mp4` : '/smart-home/cctv'; ]]]"
+                      },
+                      "hold_action": {
+                        "action": "more-info"
+                      },
+                      "style": {
+                        "left": "17%",
+                        "top": "90.9%",
+                        "width": "30%"
+                      },
+                      "styles": {
+                        "card": [
+                          {
+                            "padding": "0"
+                          },
+                          {
+                            "border-radius": "8px"
+                          },
+                          {
+                            "overflow": "hidden"
+                          },
+                          {
+                            "background": "#121826"
+                          },
+                          {
+                            "border": "[[[ const s=states['sensor.cctv_last_alert_rear_door']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? '2px solid #ffc94d' : '2px solid #1d2740'; ]]]"
+                          }
+                        ],
+                        "grid": [
+                          {
+                            "grid-template-areas": "'\"i\" \"n\" \"l\"'"
+                          },
+                          {
+                            "grid-template-columns": "100%"
+                          },
+                          {
+                            "grid-template-rows": "auto auto auto"
+                          }
+                        ],
+                        "img_cell": [
+                          {
+                            "width": "100%"
+                          },
+                          {
+                            "height": "auto"
+                          },
+                          {
+                            "justify-content": "stretch"
+                          }
+                        ],
+                        "entity_picture": [
+                          {
+                            "width": "100%"
+                          },
+                          {
+                            "height": "auto"
+                          },
+                          {
+                            "aspect-ratio": "16/9"
+                          },
+                          {
+                            "object-fit": "cover"
+                          },
+                          {
+                            "border-radius": "0"
+                          },
+                          {
+                            "max-width": "none"
+                          },
+                          {
+                            "max-height": "none"
+                          }
+                        ],
+                        "name": [
+                          {
+                            "font-size": "11px"
+                          },
+                          {
+                            "font-weight": "600"
+                          },
+                          {
+                            "justify-self": "start"
+                          },
+                          {
+                            "padding": "3px 6px 0"
+                          },
+                          {
+                            "color": "[[[ const s=states['sensor.cctv_last_alert_rear_door']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? '#ffc94d' : 'var(--primary-text-color)'; ]]]"
+                          }
+                        ],
+                        "label": [
+                          {
+                            "font-size": "10px"
+                          },
+                          {
+                            "justify-self": "start"
+                          },
+                          {
+                            "padding": "0 6px 4px"
+                          },
+                          {
+                            "color": "var(--secondary-text-color)"
+                          }
+                        ]
+                      },
+                      "size": "100%"
+                    },
+                    {
+                      "type": "custom:button-card",
+                      "entity": "image.cctv_last_alert_rear_shed",
+                      "name": "Rear Shed",
+                      "show_entity_picture": true,
+                      "show_state": false,
+                      "show_label": true,
+                      "show_icon": true,
+                      "label": "[[[ const s=states['sensor.cctv_last_alert_rear_shed']; if(!s||!s.attributes.review_id) return 'no alerts'; const d=new Date(s.state); const o={timeZone:'Europe/Dublin'}; const dd=d.toLocaleDateString('en-GB',{...o,day:'2-digit',month:'2-digit'}).replace('/','-'); const t=d.toLocaleTimeString('en-GB',{...o,hour:'2-digit',minute:'2-digit'}); return `${s.attributes.objects} · ${dd} ${t}`; ]]]",
+                      "tap_action": {
+                        "action": "url",
+                        "url_path": "[[[ const s=states['sensor.cctv_last_alert_rear_shed']; return (s&&s.attributes.event_id) ? `/api/frigate/notifications/${s.attributes.event_id}/clip.mp4` : '/smart-home/cctv'; ]]]"
+                      },
+                      "hold_action": {
+                        "action": "more-info"
+                      },
+                      "style": {
+                        "left": "83%",
+                        "top": "90.9%",
+                        "width": "30%"
+                      },
+                      "styles": {
+                        "card": [
+                          {
+                            "padding": "0"
+                          },
+                          {
+                            "border-radius": "8px"
+                          },
+                          {
+                            "overflow": "hidden"
+                          },
+                          {
+                            "background": "#121826"
+                          },
+                          {
+                            "border": "[[[ const s=states['sensor.cctv_last_alert_rear_shed']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? '2px solid #ffc94d' : '2px solid #1d2740'; ]]]"
+                          }
+                        ],
+                        "grid": [
+                          {
+                            "grid-template-areas": "'\"i\" \"n\" \"l\"'"
+                          },
+                          {
+                            "grid-template-columns": "100%"
+                          },
+                          {
+                            "grid-template-rows": "auto auto auto"
+                          }
+                        ],
+                        "img_cell": [
+                          {
+                            "width": "100%"
+                          },
+                          {
+                            "height": "auto"
+                          },
+                          {
+                            "justify-content": "stretch"
+                          }
+                        ],
+                        "entity_picture": [
+                          {
+                            "width": "100%"
+                          },
+                          {
+                            "height": "auto"
+                          },
+                          {
+                            "aspect-ratio": "16/9"
+                          },
+                          {
+                            "object-fit": "cover"
+                          },
+                          {
+                            "border-radius": "0"
+                          },
+                          {
+                            "max-width": "none"
+                          },
+                          {
+                            "max-height": "none"
+                          }
+                        ],
+                        "name": [
+                          {
+                            "font-size": "11px"
+                          },
+                          {
+                            "font-weight": "600"
+                          },
+                          {
+                            "justify-self": "start"
+                          },
+                          {
+                            "padding": "3px 6px 0"
+                          },
+                          {
+                            "color": "[[[ const s=states['sensor.cctv_last_alert_rear_shed']; return (s&&s.attributes.review_id&&Date.now()-new Date(s.state)<3600e3) ? '#ffc94d' : 'var(--primary-text-color)'; ]]]"
+                          }
+                        ],
+                        "label": [
+                          {
+                            "font-size": "10px"
+                          },
+                          {
+                            "justify-self": "start"
+                          },
+                          {
+                            "padding": "0 6px 4px"
+                          },
+                          {
+                            "color": "var(--secondary-text-color)"
+                          }
+                        ]
+                      },
+                      "size": "100%"
+                    }
+                  ]
+                }
+              ],
+              "visibility": [
+                {
+                  "condition": "screen",
+                  "media_query": "(max-width: 0px)"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Alarm",
+          "path": "alarm",
+          "icon": "mdi:shield-home-outline",
+          "type": "sections",
+          "sections": [
+            {
+              "type": "grid",
+              "column_span": 3,
+              "cards": [
+                {
+                  "type": "custom:security-card",
+                  "alarms": [
+                    {
+                      "entity": "alarm_control_panel.house",
+                      "name": "House",
+                      "plan": "house",
+                      "modes": [
+                        "disarmed",
+                        "armed_away",
+                        "armed_night"
+                      ],
+                      "labels": {
+                        "disarmed": "Disarmed",
+                        "armed_away": "Away",
+                        "armed_night": "Night"
+                      }
+                    },
+                    {
+                      "entity": "alarm_control_panel.shed",
+                      "name": "Shed",
+                      "plan": "shed",
+                      "modes": [
+                        "disarmed",
+                        "armed_away"
+                      ],
+                      "labels": {
+                        "disarmed": "Disarm",
+                        "armed_away": "Away"
+                      }
+                    }
+                  ],
+                  "sensors": [
+                    {
+                      "entity": "binary_sensor.front_door_contact",
+                      "name": "Front Door",
+                      "kind": "door",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away",
+                        "armed_home",
+                        "armed_night"
+                      ],
+                      "battery": "sensor.front_door_battery",
+                      "tamper": "binary_sensor.front_door_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.back_door_contact",
+                      "name": "Back Door",
+                      "kind": "door",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away",
+                        "armed_home",
+                        "armed_night"
+                      ],
+                      "battery": "sensor.back_door_battery",
+                      "tamper": "binary_sensor.back_door_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.patio_door_contact",
+                      "name": "Patio Door",
+                      "kind": "door",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away",
+                        "armed_home",
+                        "armed_night"
+                      ],
+                      "battery": "sensor.patio_door_battery",
+                      "tamper": "binary_sensor.patio_door_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.shed_door_contact",
+                      "name": "Shed Door",
+                      "kind": "door",
+                      "alarm": "alarm_control_panel.shed",
+                      "modes": [
+                        "armed_away",
+                        "armed_home"
+                      ],
+                      "battery": "sensor.shed_door_battery",
+                      "tamper": "binary_sensor.shed_door_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.sitting_room_window_contact",
+                      "name": "Sitting Room",
+                      "kind": "win",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away",
+                        "armed_home",
+                        "armed_night"
+                      ],
+                      "battery": "sensor.sitting_room_window_battery",
+                      "tamper": "binary_sensor.sitting_room_window_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.back_window_contact",
+                      "name": "Back",
+                      "kind": "win",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away",
+                        "armed_home",
+                        "armed_night"
+                      ],
+                      "battery": "sensor.back_window_battery",
+                      "tamper": "binary_sensor.back_window_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.colm_window_contact",
+                      "name": "Colm's Room",
+                      "kind": "win",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away",
+                        "armed_home"
+                      ],
+                      "battery": "sensor.colm_window_battery",
+                      "tamper": "binary_sensor.colm_window_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.cian_window_contact",
+                      "name": "Cian's Room",
+                      "kind": "win",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away",
+                        "armed_home"
+                      ],
+                      "battery": "sensor.cian_window_battery",
+                      "tamper": "binary_sensor.cian_window_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.aoife_window_contact",
+                      "name": "Aoife's Room",
+                      "kind": "win",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away",
+                        "armed_home"
+                      ],
+                      "battery": "sensor.aoife_window_battery",
+                      "tamper": "binary_sensor.aoife_window_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.office_window_contact",
+                      "name": "Office",
+                      "kind": "win",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away",
+                        "armed_home",
+                        "armed_night"
+                      ],
+                      "battery": "sensor.office_window_battery",
+                      "tamper": "binary_sensor.office_window_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.hallway_motion_sensor_occupancy",
+                      "name": "Hallway",
+                      "kind": "mot",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away"
+                      ],
+                      "battery": "sensor.hallway_motion_sensor_battery"
+                    },
+                    {
+                      "entity": "binary_sensor.landing_motion_sensor_occupancy",
+                      "name": "Landing",
+                      "kind": "mot",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away"
+                      ],
+                      "battery": "sensor.landing_motion_sensor_battery"
+                    },
+                    {
+                      "entity": "binary_sensor.sitting_room_presence_occupancy",
+                      "name": "Sitting Room",
+                      "kind": "mot",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away"
+                      ]
+                    },
+                    {
+                      "entity": "binary_sensor.office_presence_occupancy",
+                      "name": "Office",
+                      "kind": "mot",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away"
+                      ]
+                    }
+                  ],
+                  "layout": "desktop",
+                  "visibility": [
+                    {
+                      "condition": "screen",
+                      "media_query": "(min-width: 768px)"
+                    }
+                  ],
+                  "grid_options": {
+                    "columns": "full"
+                  }
+                },
+                {
+                  "type": "custom:security-card",
+                  "alarms": [
+                    {
+                      "entity": "alarm_control_panel.house",
+                      "name": "House",
+                      "plan": "house",
+                      "modes": [
+                        "disarmed",
+                        "armed_away",
+                        "armed_night"
+                      ],
+                      "labels": {
+                        "disarmed": "Disarmed",
+                        "armed_away": "Away",
+                        "armed_night": "Night"
+                      }
+                    },
+                    {
+                      "entity": "alarm_control_panel.shed",
+                      "name": "Shed",
+                      "plan": "shed",
+                      "modes": [
+                        "disarmed",
+                        "armed_away"
+                      ],
+                      "labels": {
+                        "disarmed": "Disarm",
+                        "armed_away": "Away"
+                      }
+                    }
+                  ],
+                  "sensors": [
+                    {
+                      "entity": "binary_sensor.front_door_contact",
+                      "name": "Front Door",
+                      "kind": "door",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away",
+                        "armed_home",
+                        "armed_night"
+                      ],
+                      "battery": "sensor.front_door_battery",
+                      "tamper": "binary_sensor.front_door_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.back_door_contact",
+                      "name": "Back Door",
+                      "kind": "door",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away",
+                        "armed_home",
+                        "armed_night"
+                      ],
+                      "battery": "sensor.back_door_battery",
+                      "tamper": "binary_sensor.back_door_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.patio_door_contact",
+                      "name": "Patio Door",
+                      "kind": "door",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away",
+                        "armed_home",
+                        "armed_night"
+                      ],
+                      "battery": "sensor.patio_door_battery",
+                      "tamper": "binary_sensor.patio_door_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.shed_door_contact",
+                      "name": "Shed Door",
+                      "kind": "door",
+                      "alarm": "alarm_control_panel.shed",
+                      "modes": [
+                        "armed_away",
+                        "armed_home"
+                      ],
+                      "battery": "sensor.shed_door_battery",
+                      "tamper": "binary_sensor.shed_door_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.sitting_room_window_contact",
+                      "name": "Sitting Room",
+                      "kind": "win",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away",
+                        "armed_home",
+                        "armed_night"
+                      ],
+                      "battery": "sensor.sitting_room_window_battery",
+                      "tamper": "binary_sensor.sitting_room_window_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.back_window_contact",
+                      "name": "Back",
+                      "kind": "win",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away",
+                        "armed_home",
+                        "armed_night"
+                      ],
+                      "battery": "sensor.back_window_battery",
+                      "tamper": "binary_sensor.back_window_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.colm_window_contact",
+                      "name": "Colm's Room",
+                      "kind": "win",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away",
+                        "armed_home"
+                      ],
+                      "battery": "sensor.colm_window_battery",
+                      "tamper": "binary_sensor.colm_window_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.cian_window_contact",
+                      "name": "Cian's Room",
+                      "kind": "win",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away",
+                        "armed_home"
+                      ],
+                      "battery": "sensor.cian_window_battery",
+                      "tamper": "binary_sensor.cian_window_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.aoife_window_contact",
+                      "name": "Aoife's Room",
+                      "kind": "win",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away",
+                        "armed_home"
+                      ],
+                      "battery": "sensor.aoife_window_battery",
+                      "tamper": "binary_sensor.aoife_window_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.office_window_contact",
+                      "name": "Office",
+                      "kind": "win",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away",
+                        "armed_home",
+                        "armed_night"
+                      ],
+                      "battery": "sensor.office_window_battery",
+                      "tamper": "binary_sensor.office_window_tamper"
+                    },
+                    {
+                      "entity": "binary_sensor.hallway_motion_sensor_occupancy",
+                      "name": "Hallway",
+                      "kind": "mot",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away"
+                      ],
+                      "battery": "sensor.hallway_motion_sensor_battery"
+                    },
+                    {
+                      "entity": "binary_sensor.landing_motion_sensor_occupancy",
+                      "name": "Landing",
+                      "kind": "mot",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away"
+                      ],
+                      "battery": "sensor.landing_motion_sensor_battery"
+                    },
+                    {
+                      "entity": "binary_sensor.sitting_room_presence_occupancy",
+                      "name": "Sitting Room",
+                      "kind": "mot",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away"
+                      ]
+                    },
+                    {
+                      "entity": "binary_sensor.office_presence_occupancy",
+                      "name": "Office",
+                      "kind": "mot",
+                      "alarm": "alarm_control_panel.house",
+                      "modes": [
+                        "armed_away"
+                      ]
+                    }
+                  ],
+                  "layout": "phone",
+                  "visibility": [
+                    {
+                      "condition": "screen",
+                      "media_query": "(max-width: 767px)"
+                    }
+                  ],
+                  "grid_options": {
+                    "columns": "full"
+                  }
+                }
+              ]
+            }
+          ],
+          "max_columns": 3
+        },
+        {
+          "title": "Doorbell",
+          "path": "doorbell",
+          "icon": "mdi:doorbell-video",
+          "type": "sections",
+          "back_path": "/house-security/cctv",
+          "max_columns": 4,
+          "sections": [
+            {
+              "type": "grid",
+              "column_span": 4,
+              "cards": [
+                {
+                  "type": "custom:advanced-camera-card",
+                  "cameras": [
+                    {
+                      "camera_entity": "camera.doorbell",
+                      "live_provider": "go2rtc",
+                      "go2rtc": {
+                        "modes": [
+                          "webrtc",
+                          "mse"
+                        ],
+                        "stream": "Doorbell_sub",
+                        "metadata_fetch_timeout_seconds": 10
+                      },
+                      "dimensions": {
+                        "layout": {
+                          "fit": "cover",
+                          "position": {
+                            "x": 50,
+                            "y": 50
+                          }
+                        }
+                      }
+                    }
+                  ],
+                  "live": {
+                    "auto_play": [
+                      "selected",
+                      "visible"
+                    ],
+                    "auto_unmute": [
+                      "selected",
+                      "visible",
+                      "microphone",
+                      "call"
+                    ],
+                    "auto_mute": [
+                      "hidden"
+                    ],
+                    "microphone": {
+                      "auto_unmute": [
+                        "call"
+                      ]
+                    },
+                    "controls": {
+                      "call": {
+                        "enabled": false
+                      }
+                    }
+                  },
+                  "menu": {
+                    "auto_hide": [],
+                    "buttons": {
+                      "call": {
+                        "enabled": false
+                      },
+                      "mute": {
+                        "enabled": true,
+                        "permanent": true
+                      },
+                      "microphone": {
+                        "enabled": true,
+                        "permanent": true,
+                        "type": "toggle"
+                      }
+                    }
+                  },
+                  "elements": [
+                    {
+                      "type": "custom:advanced-camera-card-conditional",
+                      "conditions": [
+                        {
+                          "condition": "call",
+                          "call": [
+                            "idle"
+                          ]
+                        }
+                      ],
+                      "elements": [
+                        {
+                          "type": "icon",
+                          "icon": "mdi:phone",
+                          "title": "Answer",
+                          "style": {
+                            "position": "absolute",
+                            "top": "88%",
+                            "width": "64px",
+                            "height": "64px",
+                            "border-radius": "50%",
+                            "display": "flex",
+                            "align-items": "center",
+                            "justify-content": "center",
+                            "color": "white",
+                            "--mdc-icon-size": "36px",
+                            "box-shadow": "0 2px 8px rgba(0,0,0,0.5)",
+                            "left": "70%",
+                            "background": "#2e7d32"
+                          },
+                          "tap_action": {
+                            "action": "custom:advanced-camera-card-action",
+                            "advanced_camera_card_action": "call_start"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "icon",
+                      "icon": "mdi:phone-hangup",
+                      "title": "Hang up",
+                      "style": {
+                        "position": "absolute",
+                        "top": "88%",
+                        "width": "64px",
+                        "height": "64px",
+                        "border-radius": "50%",
+                        "display": "flex",
+                        "align-items": "center",
+                        "justify-content": "center",
+                        "color": "white",
+                        "--mdc-icon-size": "36px",
+                        "box-shadow": "0 2px 8px rgba(0,0,0,0.5)",
+                        "left": "30%",
+                        "background": "#c62828"
+                      },
+                      "tap_action": {
+                        "action": "navigate",
+                        "navigation_path": "/house-security/cctv"
+                      }
+                    }
+                  ],
+                  "dimensions": {
+                    "aspect_ratio_mode": "unconstrained",
+                    "height": "calc(100dvh - 120px)"
+                  },
+                  "overrides": [
+                    {
+                      "conditions": [
+                        {
+                          "condition": "screen",
+                          "media_query": "(min-width: 768px)"
+                        }
+                      ],
+                      "set": {
+                        "cameras[0].dimensions.layout.fit": "contain"
+                      }
+                    }
+                  ],
+                  "grid_options": {
+                    "columns": "full"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
