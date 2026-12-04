@@ -61,7 +61,7 @@
       },
       {
         "id": "f3395ba2401a4413b6d39abef92d4b8a",
-        "url": "/local/solar-card.js?v=20",
+        "url": "/local/solar-card.js?v=24",
         "type": "module"
       },
       {
@@ -91,7 +91,7 @@
       },
       {
         "id": "9c1b2399e99c4030ba700ce80be44e4a",
-        "url": "/local/weather-card.js?v=8",
+        "url": "/local/weather-card.js?v=12",
         "type": "module"
       },
       {
@@ -126,7 +126,7 @@
       },
       {
         "id": "373dc8790f2444afab9e5983582ab8ec",
-        "url": "/local/oaks-nav.js?v=84",
+        "url": "/local/oaks-nav.js?v=85",
         "type": "module"
       },
       {

@@ -3,7 +3,7 @@
  * (resource /local/solar-card.js?v=N — bump on every edit). Read-only: nothing here controls anything.
  * Config: layout: desktop | phone. Tariff times/rates below = his automations (peak 17–19, night 23–08); rate NOW comes from SolarCost.
  */
-const SO_VERSION = "20";
+const SO_VERSION = "24";
 const SO_OLD = ["sensor.myenergi_eddi_generated_today", "sensor.myenergi_eddi_grid_import_today"];   // pre-08-2026 solar + grid import (myenergi)
 const SO = {
   pvE: "sensor.solis_pv_power_east", pvW: "sensor.solis_pv_power_west", pv: "sensor.solis_pv_total_power", soc: "sensor.solis_battery_soc", socMin: "sensor.solis_battery_minimum_soc",
@@ -40,7 +40,7 @@ h3 .hae{display:grid;place-items:center;width:30px;height:30px;margin:-6px -6px 
 @keyframes flow{to{stroke-dashoffset:-12}}
 .chart svg{width:100%;height:auto;display:block}
 .sc{overflow-x:auto;scrollbar-width:thin}.ph .sc svg{width:720px;max-width:none}
-.lg{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--c-sec);margin-top:6px}.lg span{display:flex;align-items:center;gap:6px}.lg i{display:inline-block;width:16px;height:4px;border-radius:2px}
+.lg{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--c-sec);margin-top:6px}.lg .ls{cursor:pointer;user-select:none;-webkit-user-select:none}.lg .ls:hover{color:var(--c-ink,#e8eef7)}.lg .ls.off{opacity:.35}.lg span{display:flex;align-items:center;gap:6px}.lg i{display:inline-block;width:16px;height:4px;border-radius:2px}
 .kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-top:12px}.ph .kpis{grid-template-columns:1fr 1fr}
 .kpi{background:var(--c-deep);border-radius:12px;padding:10px 12px;border-left:3px solid var(--c,#33415f)}
 .kpi .v{font-size:20px}.kpi .v small{font-size:12px;color:var(--c-sec)}.kpi .k{font-size:12px;color:var(--c-sec)}.kpi .s{font-size:11.5px;color:var(--c-sec);margin-top:2px}
@@ -108,7 +108,7 @@ class SolarCard extends HTMLElement {
     this._root.innerHTML = `<style>${SO_CSS}</style><ha-card class="${ph ? "ph" : "dk"}" id="w">${HERO}<div class="grid">
       <div class="card flow"><h3>⚡ Now <span class="r" id="nowr"></span><a class="hae" data-energy title="Open the HA Energy dashboard"><ha-icon icon="mdi:chart-box-outline"></ha-icon></a></h3><div id="flow"></div></div>
       <div class="card chart"><h3>📈 Today <span class="r">solar vs forecast · house · grid · battery</span></h3><div class="sc" id="chart"><div class="empty">Loading today…</div></div>
-        <div class="lg"><span><i style="background:var(--sol)"></i>Solar</span><span><i style="background:transparent;border-top:2px dashed var(--c-sec)"></i>Solcast forecast</span><span><i style="background:var(--house)"></i>House</span><span><i style="background:rgba(255,107,107,.5)"></i>From grid</span><span><i style="background:var(--bat)"></i>Battery %</span><span><i style="background:linear-gradient(90deg,#24456b,#3a4560,#6b3a1a)"></i>Night / day / peak rate</span></div>
+        <div class="lg" id="lg"><span class="ls" data-s="pv"><i style="background:var(--sol)"></i>Solar</span><span class="ls" data-s="fc"><i style="background:transparent;border-top:2px dashed var(--c-sec)"></i>Solcast forecast</span><span class="ls" data-s="house"><i style="background:var(--house)"></i>House</span><span class="ls" data-s="grid"><i style="background:rgba(255,107,107,.5)"></i>From grid</span><span class="ls" data-s="soc"><i style="background:var(--bat)"></i>Battery %</span><span><i style="background:linear-gradient(90deg,#24456b,#3a4560,#6b3a1a)"></i>Night / day / peak rate</span></div>
         <div class="kpis" id="kpis"></div></div>
       <div class="card span2"><h3>🧭 Next</h3><div class="next" id="next"></div></div>
       <div class="card span2 hc${ph && this._histOpen ? " open" : ""}"><h3${ph ? ' class="fh" data-fold="hist"' : ""}>📅 History <div class="tabs" id="tabs"></div>${ph ? '<span class="ch">›</span>' : ""}</h3><div class="hist" id="hist"><div class="empty">Loading history…</div></div></div>
@@ -159,8 +159,7 @@ class SolarCard extends HTMLElement {
     s += `<text x="${nx2 + lx}" y="${my - ly}" text-anchor="middle" font-size="12" fill="#ffc94d" transform="rotate(${deg} ${nx2 + lx} ${my - ly})">West · rear · ${Math.round(pvW)} W</text>`;
     const bw = 46, bh = 24, bx = RX - bw / 2, by = 172, low = soc <= socMin;
     s += `<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="6" fill="#0e1420" stroke="#3ddc84" stroke-width="2"/><rect x="${bx + 3}" y="${by + 3}" width="${(bw - 6) * Math.min(100, soc) / 100}" height="${bh - 6}" rx="4" fill="${low ? "#ffc94d" : "#3ddc84"}" opacity=".8"/><rect x="${bx + bw}" y="${by + 8}" width="4" height="8" rx="2" fill="#3ddc84"/>`;
-    s += `<text x="${bx + bw / 2}" y="${by + 16.5}" text-anchor="middle" font-size="11.5" font-weight="600" fill="#fff">${soc}%</text><text x="${bx - 10}" y="${by + 9}" text-anchor="end" font-size="11" fill="#3ddc84">Battery</text><text x="${bx - 10}" y="${by + 23}" text-anchor="end" font-size="11" fill="#3ddc84">${bOut > 20 ? "↓ " + Math.round(bOut) + " W" : bIn > 20 ? "↑ " + Math.round(bIn) + " W" : ""}</text>`;
-    if (low) s += `<text x="${bx - 10}" y="${by - 5}" text-anchor="end" font-size="10" fill="#ffc94d">minimum ${Math.round(socMin)} %</text>`;
+    s += `<text x="${bx + bw / 2}" y="${by + 16.5}" text-anchor="middle" font-size="11.5" font-weight="600" fill="#fff">${soc}%</text><text x="${bx - 10}" y="${by + 9}" text-anchor="end" font-size="11" fill="#3ddc84">Battery</text><text x="${bx - 10}" y="${by + 23}" text-anchor="end" font-size="11" fill="${bOut > 20 || bIn > 20 || !low ? "#3ddc84" : "#ffc94d"}">${bOut > 20 ? "↓ " + Math.round(bOut) + " W" : bIn > 20 ? "↑ " + Math.round(bIn) + " W" : ""}</text>`;   // v23 his 04-12: no minimum text in the drawing (too squished by the roof); it is in the Battery & hot water box
     const hx = X1 - 50, hy = F2 + 22;
     s += `<rect x="${hx}" y="${hy}" width="22" height="56" rx="10" fill="${hw ? "#8a3b2b" : "#1f2a44"}" stroke="#c7d0e0" stroke-width="1"/><text x="${hx - 8}" y="${hy + 22}" text-anchor="end" font-size="11" fill="${TX}">Hot Press</text><text x="${hx - 8}" y="${hy + 36}" text-anchor="end" font-size="10.5" fill="${hw ? "#3ddc84" : TX}">${hw ? "hot water ✓" : "heating"} · Eddi ${eddi}</text>`;
     s += `<text x="${RX + 14}" y="${F1 + 46}" text-anchor="middle" font-size="26" font-weight="500" fill="#fff">${house} W</text><text x="${RX + 14}" y="${F1 + 63}" text-anchor="middle" font-size="11" fill="#35c9e6">House now</text>`;
@@ -196,7 +195,9 @@ class SolarCard extends HTMLElement {
     const pv = ser(SO.pv), hl = ser(SO.house), gi = ser(SO.imp), soc = ser(SO.soc);
     const fcA = (this._s(SO.fcT) || { attributes: {} }).attributes.detailedHourly || [];
     const fc = fcA.map((p) => [(Date.parse(p.period_start) - d0) / 3600000 + 0.5, (p.pv_estimate || 0) * 1000]);
-    const maxW = Math.max(2500, ...pv.map((p) => p[1]), ...hl.map((p) => p[1]), ...gi.map((p) => p[1]));
+    // v24 his 04-12: Grafana-style legend — click = only that series (click again = all), Ctrl/Shift-click = toggle one
+    const hid = this._hide || (this._hide = new Set()), on = (k) => !hid.has(k);
+    const maxW = Math.max(2500, ...(on("pv") ? pv : []).map((p) => p[1]), ...(on("house") ? hl : []).map((p) => p[1]), ...(on("grid") ? gi : []).map((p) => p[1]), ...(on("fc") && !on("pv") && !on("house") && !on("grid") ? fc : []).map((p) => p[1]));
     const step = maxW > 6000 ? 2000 : maxW > 3000 ? 1000 : 500, top = Math.ceil(maxW / step) * step;
     const Y = (w) => T + ch - ch * w / top, YS = (v) => T + ch - ch * v / 100;
     const line = (a, y) => a.map((p, i) => (i ? "L" : "M") + X(p[0]).toFixed(1) + " " + y(p[1]).toFixed(1)).join(" ");
@@ -209,14 +210,22 @@ class SolarCard extends HTMLElement {
     for (let w = 0; w <= top; w += step) s += `<line x1="${L}" x2="${W - R}" y1="${Y(w)}" y2="${Y(w)}" stroke="${gl}"/><text x="${L - 6}" y="${Y(w) + 4}" text-anchor="end" font-size="10" fill="${sec}">${w ? w / 1000 + "kW" : "0"}</text>`;
     [0, 25, 50, 75, 100].forEach((v) => (s += `<text x="${W - R + 6}" y="${YS(v) + 4}" font-size="10" fill="var(--bat)">${v}%</text>`));
     for (let h = 0; h <= 24; h += 3) s += `<text x="${X(h)}" y="${H - 6}" text-anchor="middle" font-size="10" fill="${sec}">${so2(h % 24)}:00</text>`;
-    s += `<path d="${area(gi, Y)}" fill="rgba(255,107,107,.22)"/>`;
-    s += `<path d="${area(pv, Y)}" fill="rgba(255,201,77,.45)" stroke="#ffc94d" stroke-width="1.5"/>`;
-    s += `<path d="${line(fc, Y)}" fill="none" stroke="${sec}" stroke-width="1.6" stroke-dasharray="5 4"/>`;
-    s += `<path d="${line(hl, Y)}" fill="none" stroke="#35c9e6" stroke-width="1.6"/>`;
-    s += `<path d="${line(soc, YS)}" fill="none" stroke="#3ddc84" stroke-width="2"/>`;
+    if (on("grid")) s += `<path d="${area(gi, Y)}" fill="rgba(255,107,107,.22)"/>`;
+    if (on("pv")) s += `<path d="${area(pv, Y)}" fill="rgba(255,201,77,.45)" stroke="#ffc94d" stroke-width="1.5"/>`;
+    if (on("fc")) s += `<path d="${line(fc, Y)}" fill="none" stroke="${sec}" stroke-width="1.6" stroke-dasharray="5 4"/>`;
+    if (on("house")) s += `<path d="${line(hl, Y)}" fill="none" stroke="#35c9e6" stroke-width="1.6"/>`;
+    if (on("soc")) s += `<path d="${line(soc, YS)}" fill="none" stroke="#3ddc84" stroke-width="2"/>`;
     s += `<line x1="${X(nowH)}" x2="${X(nowH)}" y1="${T}" y2="${T + ch}" stroke="#35c9e6" stroke-width="1.5"/><text x="${X(nowH) + 4}" y="${T + 12}" font-size="10.5" fill="#35c9e6">now</text>`;
     s += `<rect x="${X(nowH)}" y="${T}" width="${Math.max(0, X(24) - X(nowH))}" height="${ch}" fill="rgba(127,140,170,.12)"/>`;
     el.innerHTML = s + "</svg>";
+    const lg = this._root.getElementById("lg");
+    if (lg) { const keys = ["pv", "fc", "house", "grid", "soc"];
+      lg.querySelectorAll(".ls").forEach((x) => { x.classList.toggle("off", hid.has(x.dataset.s));
+        x.onclick = (e) => { const k = x.dataset.s;
+          if (e.ctrlKey || e.metaKey || e.shiftKey) { hid.has(k) ? hid.delete(k) : hid.add(k); if (hid.size === keys.length) hid.clear(); }
+          else if (hid.size === keys.length - 1 && !hid.has(k)) hid.clear();   // clicking the only visible one = show all again
+          else { hid.clear(); keys.forEach((o) => o !== k && hid.add(o)); }
+          this._chart(); }; }); }
     if (this._c.layout === "phone") requestAnimationFrame(() => (el.scrollLeft = Math.max(0, el.scrollWidth * nowH / 24 - el.clientWidth * 0.7)));
   }
   _kpis() {
@@ -262,7 +271,7 @@ class SolarCard extends HTMLElement {
     // his 04-12: "down to the minimum" is pointless (expected all winter) → only shown when Zeus forecasts ABOVE the minimum
     const zTxt = zs != null && zs > mn + 0.5 ? `Zeus forecast: battery at ${soF(zs, 0)}% at the end of tomorrow.<br>` : "";
     const hTxt = hw && hwAt ? `Hot water: tank reached max temp today at ${so2(hwAt.getHours())}:${so2(hwAt.getMinutes())}.` : "Hot water: tank hasn't reached max temp yet today.";
-    const c4 = ["", "Battery & hot water", `${soF(soc, 0)}% <span style="font-size:.78em;font-weight:400;color:var(--c-sec)">battery state of charge</span>${soc != null && soc <= mn ? " · minimum reached" : ""}`, `${zTxt}${hTxt}`];
+    const c4 = ["", "Battery & hot water", `${soF(soc, 0)}% <span style="font-size:.78em;font-weight:400;color:var(--c-sec)">battery state of charge</span>${soc != null && soc <= mn ? ` · at its ${Math.round(mn)}% minimum` : ""}`, `${zTxt}${hTxt}`];
     this._root.getElementById("next").innerHTML = [c1, c2, c3, c4].map((c) => `<div class="nx ${c[0]}"><div class="t">${c[1]}</div><div class="b">${c[2]}</div><div class="s">${c[3]}</div></div>`).join("");
   }
 

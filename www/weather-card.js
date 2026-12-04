@@ -4,13 +4,14 @@
  * pick another layer until the tab is opened again. Nothing on this card changes anything in the house:
  * taps only open more-info.
  */
-const WC_VERSION = "8";   // v7 his 02-12: each Weather tab = ONE card like the other pages (banner inside, boxes → sections with dividers)
+const WC_VERSION = "12";  // v9 his 04-12: tab: history; v10: + Knock Airport (Met Éireann station) data; v11: phone month squares (11a: popup hides on year switch; 11b: no Knock leftovers); v12 his 04-12: page redesign for many years (month in every year, year against year, every year, scroll-back timeline; own log only, no sun hours)
+//   // v7 his 02-12: each Weather tab = ONE card like the other pages (banner inside, boxes → sections with dividers)
 const WCD = {
   metOutlook: "https://www.met.ie/Open_Data/json/National.json", // Met Éireann written forecast (CORS open)
   weather: "weather.forecast_home", sun: "sun.sun", storm: "input_boolean.storm_mode", solar_tomorrow: "sensor.aion_ems_zeus_forecast_solar_tomorrow",
   warning_level: "sensor.met_eireann_warning_level", warning_kind: "sensor.met_eireann_warning_kind",
   warning_headline: "sensor.met_eireann_warning_headline", warning_expiry: "sensor.met_eireann_warning_expiry",
-  layout: "desktop", tab: "current",   // his 28-11: Current (today) | Forecast (future)
+  layout: "desktop", tab: "current",   // his 28-11: Current (today) | Forecast (future); his 04-12: | History
   metno: "weather.forecast_home_2", vis: "sensor.flightradar24_airport_visibility", irr: "sensor.helios_forecast_global_irradiance", moon: "sensor.moon_phase", dawn: "sensor.sun_next_dawn", dusk: "sensor.sun_next_dusk",
 };
 const WX = { "clear-night": "🌙", cloudy: "☁️", fog: "🌫️", hail: "🌨️", lightning: "🌩️", "lightning-rainy": "⛈️", partlycloudy: "⛅", pouring: "🌧️", rainy: "🌦️", snowy: "❄️", "snowy-rainy": "🌨️", sunny: "☀️", windy: "💨", "windy-variant": "💨", exceptional: "⚠️" };
@@ -141,13 +142,228 @@ ha-card#w{overflow:hidden;color:var(--k-ink)}
 .dk .card{padding:18px 20px}.dk .card.map{padding:0}.dk .card.hero{padding:0}.ph .card{padding:14px}.ph .card.map,.ph .card.hero{padding:0}
 `;
 
+/* ===== v9 his 04-12: History tab (v10: + Knock Airport station data, his "add the knock data") (tab: history) — daily rows from /local/weather_history/days.json, written hourly by
+ * node1 /opt/homelab-scripts/weather-history (Met Éireann conditions HA logged to InfluxDB since 28-05-2026).
+ * "Last year" panels switch to real comparisons by themselves once the file holds last year's month / day. ===== */
+const WH_URL = "/local/weather_history/days.json";
+const WH_MN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const WH_MF = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const WH_ICON = { sun: "☀️", cloud: "☁️", rain: "🌧️", th: "⛈️" }, WH_LBL = { sun: "Sunny", cloud: "Cloudy", rain: "Rain", th: "Thunder" };
+const whF = (d) => d.slice(8, 10) + "-" + d.slice(5, 7) + "-" + d.slice(0, 4), whS = (d) => d.slice(8, 10) + "-" + d.slice(5, 7);
+const whR1 = (x) => Math.round(x * 10) / 10;
+const whWet = (x) => x.k === "rain" || x.k === "th";
+const whTC = (t) => { const s = [[-2, [47, 92, 200]], [5, [90, 170, 230]], [10, [150, 200, 170]], [15, [255, 201, 77]], [20, [255, 120, 60]], [25, [220, 40, 50]]];
+  t = Math.max(-2, Math.min(25, t)); for (let i = 1; i < s.length; i++) if (t <= s[i][0]) { const [a, ca] = s[i - 1], [b, cb] = s[i], f = (t - a) / (b - a); return `rgb(${ca.map((v, j) => Math.round(v + (cb[j] - v) * f))})`; } };
+const whMonth = (v) => v && v.length ? { n: v.length, avg: whR1(v.reduce((a, x) => a + x.mean, 0) / v.length), lo: Math.min(...v.map((x) => x.lo)), hi: Math.max(...v.map((x) => x.hi)),
+  rd: v.filter(whWet).length, rh: Math.round(v.reduce((a, x) => a + x.rain, 0)), sun: Math.round(v.reduce((a, x) => a + x.sun, 0)), g: Math.round(Math.max(...v.map((x) => x.gust || 0))) } : null;
+const whShift = (ymd, months) => { const [y, m] = ymd.split("-").map(Number), t = (y * 12 + (m - 1)) + months; return `${Math.floor(t / 12)}-${String(t % 12 + 1).padStart(2, "0")}`; };
+const whDayShift = (ymd, years, months) => { const d = new Date(ymd + "T12:00:00Z"); d.setUTCFullYear(d.getUTCFullYear() + years); d.setUTCMonth(d.getUTCMonth() + months); return d.toISOString().slice(0, 10); };
+
+const WH_CSS = `
+#w{--pu:#a880ff;--gy:#5d6b86;--pre:rgba(127,140,170,.12)}#w.lt{--pu:#6f42e0;--gy:#a3adbf;--pre:rgba(15,24,48,.07)}
+.hsum{font-size:18px;line-height:1.45}.ph .hsum{font-size:15px}.hsum b{font-weight:500}
+.cmp{display:grid;grid-template-columns:auto 1fr 1fr;gap:8px 14px;align-items:center;font-size:14px}
+.cmp .hd{font-size:11px;color:var(--k-sec);letter-spacing:.06em;text-transform:uppercase}
+.cmp .lb{color:var(--k-sec)}.cmp .v{font-size:20px;font-weight:500}.cmp .v small{font-size:12px;color:var(--k-sec);font-weight:400}
+.dif{font-size:12px;margin-left:6px}.dif.up{color:var(--am)}.dif.dn{color:var(--bl)}
+.note{margin-top:14px;font-size:12.5px;color:var(--k-sec);border:1px dashed var(--k-bd);border-radius:10px;padding:9px 12px;line-height:1.45}.note b{color:var(--k-ink);font-weight:500}
+.tdb{display:flex;align-items:center;gap:14px;margin:4px 0 10px}.tdb .ic{font-size:44px;line-height:1}.tdb .t{font-size:34px;font-weight:300}.tdb .t span{font-size:20px;color:var(--k-sec)}.tdb .c{color:var(--k-sec);font-size:14px}
+.kv{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.kv>div{background:var(--k-deep);border:1px solid var(--k-bd);border-radius:10px;padding:8px 10px}
+.kv span{display:block;font-size:10.5px;letter-spacing:.06em;color:var(--k-sec);text-transform:uppercase}.kv b{font-size:16px;font-weight:500}.kv small{color:var(--k-sec)}
+.recs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.ph .recs{gap:8px}
+.rec{background:var(--k-deep);border:1px solid var(--k-bd);border-radius:12px;padding:11px 13px;display:flex;gap:12px;align-items:center;min-width:0}
+.rec .e{font-size:24px;width:30px;text-align:center;flex:none}.rec .l{font-size:11px;letter-spacing:.06em;color:var(--k-sec);text-transform:uppercase}
+.rec .n{font-size:19px;font-weight:500;margin-top:2px}.rec .n small{font-size:12px;color:var(--k-sec);font-weight:400}.rec .d{font-size:12.5px;color:var(--k-sec);margin-top:1px}
+.ph .rec{padding:9px 10px;gap:8px}.ph .rec .e{font-size:20px;width:22px}.ph .rec .n{font-size:16px}
+.yrs{display:flex;gap:6px}.yrs button{background:var(--k-deep);border:1px solid var(--k-bd);border-radius:999px;padding:2px 10px;font-size:12px;cursor:pointer}.yrs button.on{border-color:var(--cy);color:var(--cy)}
+.ygrid{display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,1fr);gap:3px;width:100%}.ph .ygrid{gap:2px}
+.ygrid i{aspect-ratio:1;border-radius:3px;display:block;background:var(--pre)}.ph .ygrid i{border-radius:2px}
+.ygrid i.rain{background:var(--bl)}.ygrid i.sun{background:var(--am)}.ygrid i.cloud{background:var(--gy)}.ygrid i.th{background:var(--pu)}
+.ygrid i.fut{background:transparent;border:1px solid var(--k-bd)}.ygrid i.today{outline:2px solid var(--cy);outline-offset:1px}.ygrid i.blank{visibility:hidden}
+.ygrid i[data-d]{cursor:pointer}.ygrid i[data-d]:hover{outline:2px solid var(--k-ink)}
+.mons{display:grid;grid-auto-flow:column;gap:3px;margin-bottom:6px;font-size:11px;color:var(--k-sec)}
+.tstripe{display:flex;height:16px;border-radius:4px;overflow:hidden;margin-top:12px}.tstripe i{flex:1}
+.leg{display:flex;gap:16px;flex-wrap:wrap;margin-top:12px;font-size:12.5px;color:var(--k-sec);align-items:center}
+.leg i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin-right:5px}.leg .ts{margin-left:auto}.ph .leg{gap:10px}.ph .leg .ts{margin-left:0}
+.tscale{display:inline-block;width:120px;height:10px;border-radius:3px;vertical-align:-1px;margin:0 6px}
+table.mt{width:100%;border-collapse:collapse;font-size:14px}.ph table.mt{font-size:12.5px}
+.mt th{font-size:11px;letter-spacing:.06em;color:var(--k-sec);text-transform:uppercase;font-weight:600;text-align:left;padding:0 10px 10px}
+.mt td{padding:9px 10px;border-top:1px solid var(--k-bd);white-space:nowrap}.mt td.m{font-weight:500}.ph .mt th,.ph .mt td{padding-left:5px;padding-right:5px}
+.tb{position:relative;height:8px;background:var(--k-deep);border-radius:4px;min-width:140px}.ph .tb{min-width:60px}.tb i{position:absolute;top:0;bottom:0;border-radius:4px}
+.tb b{position:absolute;top:-3px;width:3px;height:14px;background:var(--k-ink);border-radius:2px}.tbl{font-size:11px;color:var(--k-sec);margin-top:4px}
+.bar{display:flex;align-items:center;gap:8px}.bar i{display:block;height:8px;border-radius:4px}.ph .bar{gap:5px}.ph .bar i{max-width:34px}
+.part{color:var(--k-sec);font-size:11px;margin-left:6px}.ph .hide-p{display:none}
+.hfoot{font-size:12px;color:var(--k-sec);line-height:1.5}.hfoot b{font-weight:500;color:var(--k-ink)}
+.ksrc{font-size:10px;font-weight:500;color:var(--k-sec);border:1px solid var(--k-bd);border-radius:6px;padding:0 5px;margin-left:6px;vertical-align:1px}
+tr.kr td{color:var(--k-sec)}tr.kr td.m{color:var(--k-ink)}.nav{color:var(--k-sec);font-weight:400}
+.ygrid i.kwet,.leg i.kwet{background:var(--bl);opacity:.45}.ygrid i.kdry,.leg i.kdry{background:transparent;box-shadow:inset 0 0 0 1.5px var(--gy)}
+.mgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.mq{aspect-ratio:1;border-radius:12px;padding:8px 10px;color:#0a0e17;display:flex;flex-direction:column;cursor:pointer;min-width:0;overflow:hidden}
+.mq .mn{font-size:13px;font-weight:600}.mq b{font-size:26px;font-weight:500;line-height:1.15;margin-top:2px}.mq .ms{font-size:11.5px;line-height:1.35;margin-top:auto}.mq .ms i{font-style:normal;opacity:.75}
+.mq .kq{font-size:9px;font-weight:600;border:1px solid rgba(10,14,23,.45);border-radius:5px;padding:0 4px;margin-left:5px;vertical-align:1px}
+.mq.fut{background:transparent;border:1px dashed var(--k-bd);color:var(--k-sec);cursor:default}.mq.none{background:var(--pre);color:var(--k-sec);cursor:default}.mq.now{outline:2px solid var(--cy);outline-offset:2px}
+.ph .s2{grid-column:auto}.ygrid.big{gap:4px}.ygrid.big i{border-radius:4px}
+.l30{display:grid;gap:3px;align-items:end}.lc{display:flex;flex-direction:column;align-items:center;min-width:0;cursor:pointer;border-radius:6px;padding:2px 0}.lc:hover{background:var(--k-deep)}
+.lc .li{font-size:15px;line-height:1.2}.ph .lc .li{font-size:14px}.lc .lh,.lc .ll{font-size:10.5px;color:var(--k-sec);line-height:1.3}
+.lc .lt{position:relative;width:62%;max-width:14px;height:150px;background:var(--k-deep);border-radius:6px;margin:2px 0}.ph .lc .lt{height:120px}.lc .lt i{position:absolute;left:0;right:0;border-radius:6px}
+.lc .ld{font-size:11px;color:var(--k-sec);margin-top:3px}.lc .ld.m1{color:var(--cy);font-weight:500}
+.recs.r4{grid-template-columns:repeat(4,minmax(0,1fr))}.ph .recs.r4{grid-template-columns:repeat(2,minmax(0,1fr))}
+.hmn{display:inline-flex;align-items:center;gap:4px;text-transform:none;letter-spacing:0;font-size:15px;color:var(--k-ink)}.hmn b{font-weight:500;min-width:92px;text-align:center}
+.hmn button{background:var(--k-deep);border:1px solid var(--k-bd);color:var(--k-ink);border-radius:8px;width:30px;height:28px;font-size:18px;line-height:1;cursor:pointer;padding:0}.hmn button:hover{border-color:var(--cy);color:var(--cy)}
+.lnk{background:none;border:0;color:var(--cy);cursor:pointer;font:inherit;text-transform:none;letter-spacing:0;padding:0}
+.yd{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;vertical-align:0}
+table.my tr.cur td{background:color-mix(in srgb,var(--cy) 8%,transparent)}table.my td small{color:var(--k-sec);font-size:11px}
+.yy{width:100%;display:block}.yy .gl{stroke:var(--k-bd);stroke-width:1;vector-effect:non-scaling-stroke}.yy .gt{fill:var(--k-sec);font-size:13px}.yy circle{cursor:pointer}.yy .gt{font-size:12px}.ph .yy .gt{font-size:11px}
+.tl{overflow-x:auto;padding-bottom:6px;scrollbar-width:thin}.tl .ygrid.big{gap:4px;width:auto}.mons .yl{color:var(--cy);font-weight:600}
+.yh{font-size:13px;font-weight:600;color:var(--k-ink);margin:14px 0 8px}.yh:first-of-type{margin-top:0}
+.odl{display:flex;flex-direction:column;gap:6px}.odr{display:grid;grid-template-columns:52px 26px 1fr;gap:2px 8px;align-items:center;background:var(--k-deep);border:1px solid var(--k-bd);border-radius:10px;padding:7px 10px;cursor:pointer}
+.odr.cur{border-color:var(--cy)}.odr .oy{font-weight:500}.odr .oi{font-size:18px}.odr .ot{font-size:15px}.odr .or{grid-column:3;font-size:12px;color:var(--k-sec)}
+.htip{position:fixed;pointer-events:none;background:var(--k-card);border:1px solid var(--k-bd);color:var(--k-ink);font-size:12.5px;padding:7px 10px;border-radius:8px;display:none;z-index:50;box-shadow:0 4px 14px rgba(0,0,0,.3);line-height:1.45}.htip span{color:var(--k-sec)}
+`;
+
+const WH = {
+  build(card) {
+    const ph = card._c.layout === "phone";
+    card._root.innerHTML = `<style>${WC_CSS}${WH_CSS}</style><ha-card id="w" class="${ph ? "ph" : "dk"}"><div class="bn"><div class="shield"><ha-icon icon="mdi:history"></ha-icon></div><div style="min-width:0"><div class="ht" id="ht">History</div><div class="hs" id="hs">Loading…</div>${ph ? '<div class="hchips" id="hchips"></div>' : ""}</div>${ph ? "" : '<div class="hchips" id="hchips"></div>'}</div>
+<div class="grid" id="hg"><div class="card s3"><div class="empty">Loading weather history…</div></div></div></ha-card><div class="htip" id="tip"></div>`;
+    WH.theme(card); WH.render(card);
+  },
+  theme(card) {
+    const R = card._root, el = R && R.getElementById("w"); if (!el) return;
+    const ink = getComputedStyle(card).getPropertyValue("--primary-text-color").trim(), m = ink.match(/^#?([0-9a-f]{6})$/i);
+    const lum = m ? parseInt(m[1].slice(0, 2), 16) * 0.299 + parseInt(m[1].slice(2, 4), 16) * 0.587 + parseInt(m[1].slice(4, 6), 16) * 0.114 : 255;
+    el.classList.toggle("lt", lum < 128);
+  },
+  async load(card) {
+    try {
+      const r = await fetch(WH_URL + "?t=" + Math.floor(Date.now() / 600000), { cache: "no-cache" });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const j = await r.json(); if (!j || !Array.isArray(j.days) || !j.days.length) throw new Error("empty");
+      card._hist = j; card._histErr = null;
+    } catch (e) { card._histErr = String(e.message || e); console.warn("weather-card: history", e); }
+    WH.render(card);
+  },
+  render(card) {
+    const R = card._root, G = R && R.getElementById("hg"), J = card._hist; if (!G) return;
+    { const t0 = R.getElementById("tip"); if (t0) t0.style.display = "none"; }   // no stale popup after a re-render
+    const set = (id, v) => { const e = R.getElementById(id); if (e) e.innerHTML = v; };
+    if (!J) { if (card._histErr) G.innerHTML = `<div class="card s3"><div class="empty">Weather history not available (${wEsc(card._histErr)}).</div></div>`; return; }
+    // v12 his 04-12: built to look back over many years with nothing that grows per year (no year buttons):
+    // a month in every year (‹ month › arrows, 12 positions), year-against-year chart, one row per year, scroll back through days
+    const ph = card._c.layout === "phone", D = J.days, by = {}, M = {}; D.forEach((o) => { by[o.d] = o; (M[o.d.slice(0, 7)] ??= []).push(o); });
+    const today = by[J.today] ? J.today : D[D.length - 1].d, tm = today.slice(0, 7), ty = +today.slice(0, 4), since = J.since || D[0].d;
+    const years = [...new Set(D.map((o) => +o.d.slice(0, 4)))].sort((a, b) => b - a);
+    const mName = (k) => WH_MF[+k.slice(5, 7) - 1];
+    const dim = (k) => new Date(Date.UTC(+k.slice(0, 4), +k.slice(5, 7), 0)).getUTCDate();
+    const stats = (v) => { if (!v || !v.length) return null; const s = whMonth(v); s.ahi = whR1(v.reduce((a, x) => a + x.hi, 0) / v.length); s.alo = whR1(v.reduce((a, x) => a + x.lo, 0) / v.length);
+      s.hot = v.reduce((a, b) => (b.hi > a.hi ? b : a)); s.cold = v.reduce((a, b) => (b.lo < a.lo ? b : a)); s.sd = v.filter((x) => x.k === "sun").length; s.th = v.filter((x) => x.k === "th").length; return s; };
+    const mon = (k) => stats(M[k]);
+    const na = `<span class="nav">–</span>`, pl = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+    const yc = (y) => y === ty ? "var(--cy)" : ["#ffc94d", "#a880ff", "#3ddc84", "#ff7a59", "#4c8dff", "#e77fd0", "#9aa7bd"][(ty - y - 1) % 7];
+    // banner
+    set("ht", "History"); set("hs", `Since ${whF(since)} · ${D.length} days · Met Éireann conditions, as HA logged them`);
+    set("hchips", [["Rain days", D.filter(whWet).length], ["Sunny days", D.filter((x) => x.k === "sun").length], ["Thunder", pl(D.filter((x) => x.k === "th").length, "day")]].map(([a, b]) => `<span class="hchip">${a} <b>${b}</b></span>`).join(""));
+    // 0. this month vs last month (his 04-12: keep it)
+    const cur = mon(tm), lmK = whShift(tm, -1), ref = mon(lmK), mS = (k) => WH_MN[+k.slice(5, 7) - 1] + " " + k.slice(0, 4);
+    const row = (l, a, b) => `<span class="lb">${l}</span><span class="v">${a}</span><span class="v">${b}</span>`;
+    const dif0 = (a, b, u) => { const d = whR1(a - b); return d ? `<span class="dif ${d > 0 ? "up" : "dn"}">${d > 0 ? "▲" : "▼"} ${Math.abs(d)}${u}</span>` : ""; };
+    let cmp = `<span></span><span class="hd">${mS(tm)} · ${pl(cur.n, "day")}</span><span class="hd">${ref ? mS(lmK) + (ref.n < dim(lmK) ? ` · ${ref.n} days` : "") : "–"}</span>`;
+    cmp += row("Avg high", cur.ahi + "°" + (ref ? dif0(cur.ahi, ref.ahi, "°") : ""), ref ? ref.ahi + "°" : na);
+    cmp += row("Avg low", cur.alo + "°" + (ref ? dif0(cur.alo, ref.alo, "°") : ""), ref ? ref.alo + "°" : na);
+    cmp += row("Warmest", cur.hi + "°", ref ? ref.hi + "°" : na);
+    cmp += row("Coldest", cur.lo + "°", ref ? ref.lo + "°" : na);
+    cmp += row("Rain days", `${cur.rd} <small>of ${cur.n}</small>`, ref ? `${ref.rd} <small>of ${ref.n}</small>` : na);
+    cmp += row("Rain", `${cur.rh} <small>h</small>`, ref ? `${ref.rh} <small>h</small>` : na);
+    cmp += row("Top gust", `${cur.g} <small>km/h</small>`, ref ? `${ref.g} <small>km/h</small>` : na);
+    const cmpCard = `<div class="card"><h3>📅 ${mName(tm)} vs ${ref ? mName(lmK) : "last month"}</h3><div class="cmp">${cmp}</div></div>`;
+    // (v12: 'month in every year' table removed, his 04-12)
+    // 2. last 30 days (phone 14)
+    const nL = ph ? 14 : 30, L = D.slice(-nL), lLo = Math.min(...L.map((x) => x.lo)), lHi = Math.max(...L.map((x) => x.hi)), span = Math.max(1, lHi - lLo);
+    const l30 = `<div class="l30" style="grid-template-columns:repeat(${L.length},1fr)">${L.map((o) => { const b = (o.lo - lLo) / span * 100, h = Math.max(3, (o.hi - o.lo) / span * 100), dd = +o.d.slice(8);
+      return `<div class="lc" data-d="${o.d}"><span class="li">${WH_ICON[o.k]}</span><span class="lh">${Math.round(o.hi)}°</span><div class="lt"><i style="bottom:${b}%;height:${h}%;background:linear-gradient(0deg,${whTC(o.lo)},${whTC(o.hi)})"></i></div><span class="ll">${Math.round(o.lo)}°</span><span class="ld${dd === 1 ? " m1" : ""}">${dd === 1 ? WH_MN[+o.d.slice(5, 7) - 1] : dd}</span></div>`; }).join("")}</div>`;
+    // 3. this day in other years (from 28-05-2027)
+    const od = years.filter((y) => y !== ty).map((y) => by[`${y}${today.slice(4)}`]).filter(Boolean), tdy = by[today];
+    const odCard = od.length ? `<div class="card"><h3>🔁 ${whS(today)} in other years</h3><div class="odl">${[tdy, ...od].filter(Boolean).map((o) => `<div class="odr${o === tdy ? " cur" : ""}" data-d="${o.d}"><span class="oy">${o === tdy ? "Today" : o.d.slice(0, 4)}</span><span class="oi">${WH_ICON[o.k]}</span><span class="ot">${o.hi}° / ${o.lo}°</span><span class="or">${o.rain} h rain · ${Math.round(o.gust || 0)} km/h</span></div>`).join("")}</div></div>` : "";
+    // 4. year against year: monthly average temp, one line per year
+    const ym = years.map((y) => [y, Array.from({ length: 12 }, (_, i) => mon(`${y}-${String(i + 1).padStart(2, "0")}`))]);
+    const av = ym.flatMap(([, a]) => a.filter(Boolean).map((s) => s.avg)), yLo = Math.floor(Math.min(...av) / 5) * 5, yHi = Math.max(yLo + 5, Math.ceil(Math.max(...av) / 5) * 5);
+    const W = ph ? 380 : 1690, H = ph ? 190 : 240, pl0 = 34, pr = 16, pt = 14, pb = 28, X = (i) => pl0 + i * (W - pl0 - pr) / 11, Y = (t) => pt + (yHi - t) / (yHi - yLo || 1) * (H - pt - pb);
+    let svg = ""; for (let t = yLo; t <= yHi; t += 5) svg += `<line x1="${pl0}" x2="${W - pr}" y1="${Y(t)}" y2="${Y(t)}" class="gl"/><text x="${pl0 - 8}" y="${Y(t) + 4}" class="gt" text-anchor="end">${t}°</text>`;
+    WH_MN.forEach((m, i) => { svg += `<text x="${X(i)}" y="${H - 8}" class="gt" text-anchor="middle">${m}</text>`; });
+    ym.slice().reverse().forEach(([y, a]) => { let seg = []; const segs = []; a.forEach((s, i) => { if (s) seg.push(`${X(i)},${Y(s.avg)}`); else if (seg.length) { segs.push(seg); seg = []; } }); if (seg.length) segs.push(seg);
+      segs.forEach((sg) => { svg += `<polyline points="${sg.join(" ")}" fill="none" stroke="${yc(y)}" stroke-width="${y === ty ? 3.5 : 2}" stroke-linejoin="round" stroke-linecap="round"${y === ty ? "" : ' opacity=".85"'}/>`; });
+      a.forEach((s, i) => { if (s) svg += `<circle cx="${X(i)}" cy="${Y(s.avg)}" r="${y === ty ? 5 : 4}" fill="${yc(y)}" data-m="${y}-${String(i + 1).padStart(2, "0")}"/>`; }); });
+    const yyCard = `<div class="card s3"><h3>📈 Year against year <span class="r">average temp by month · ${ph ? "tap" : "hover"} a point</span></h3><svg class="yy" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="height:${H}px">${svg}</svg>
+<div class="leg">${years.map((y) => `<span><i style="background:${yc(y)}"></i>${y}</span>`).join("")}</div></div>`;
+    // his 04-12: the chart only once two years share a month (from 05-2027), not with one part year
+    const overlap = Array.from({ length: 12 }, (_, i) => ym.filter(([, x]) => x[i]).length).some((n) => n >= 2);
+    // 5. every year, one row each
+    const yrows = years.map((y) => [y, stats(D.filter((o) => +o.d.slice(0, 4) === y))]);
+    const yCard = `<div class="card s3"><h3>🗂️ Every year</h3><table class="mt my"><thead><tr><th>Year</th><th>Avg temp</th><th>Hottest</th><th>Coldest</th><th>Rain days</th><th class="hide-p">Rain hours</th><th class="hide-p">Sunny days</th><th class="hide-p">Thunder</th><th class="hide-p">Top gust</th></tr></thead><tbody>${yrows.map(([y, s]) => { const full = 365 + (y % 4 === 0 ? 1 : 0);
+      return `<tr class="${y === ty ? "cur" : ""}"><td class="m"><span class="yd" style="background:${yc(y)}"></span>${y}${s.n < full ? `<span class="part">${s.n} days</span>` : ""}</td><td>${s.avg}°</td><td>${s.hi}° <small>${whS(s.hot.d)}</small></td><td>${s.lo}° <small>${whS(s.cold.d)}</small></td>
+<td>${s.rd} <small>${Math.round(s.rd / s.n * 100)}%</small></td><td class="hide-p">${s.rh} h</td><td class="hide-p">${s.sd}</td><td class="hide-p">${s.th}</td><td class="hide-p">${s.g} km/h</td></tr>`; }).join("")}</tbody></table>
+<div class="note">Part years are marked with their day count; rain days show as a share of the days logged so years compare fairly.</div></div>`;
+    // 6. records, all-time
+    const mx = (f) => D.reduce((a, b) => (f(b) > f(a) ? b : a));
+    const hot = mx((x) => x.hi), cold = mx((x) => -x.lo), gust = mx((x) => x.gust || 0), wet = mx((x) => x.rain), swing = mx((x) => x.hi - x.lo);
+    let best = 0, run = 0, bs, be, st = null; D.forEach((o) => { if (o.rain < 0.5) { run++; st = st || o.d; if (run > best) { best = run; bs = st; be = o.d; } } else { run = 0; st = null; } });
+    let wr = 0, r2 = 0, ws2, we2, s2 = null; D.forEach((o) => { if (whWet(o)) { r2++; s2 = s2 || o.d; if (r2 > wr) { wr = r2; ws2 = s2; we2 = o.d; } } else { r2 = 0; s2 = null; } });
+    let wi = 0, wsum = -1; for (let i = 0; i + 7 <= D.length; i++) { const s = D.slice(i, i + 7).reduce((a, x) => a + x.rain, 0); if (s > wsum) { wsum = s; wi = i; } }
+    const RC = [["🔥", "Hottest", hot.hi + "°", whF(hot.d)], ["🥶", "Coldest", cold.lo + "°", whF(cold.d)], ["💨", "Strongest gust", Math.round(gust.gust || 0) + " <small>km/h</small>", whF(gust.d)],
+      ["↕️", "Biggest swing", whR1(swing.hi - swing.lo) + "° <small>in a day</small>", `${whF(swing.d)} · ${swing.lo}° → ${swing.hi}°`], ["☔", "Wettest day", wet.rain + " <small>h of rain</small>", whF(wet.d)],
+      ["🌧️", "Wettest week", D.length >= 7 ? Math.round(wsum) + " <small>h of rain</small>" : na, D.length >= 7 ? whF(D[wi].d) + " → " + whS(D[wi + 6].d) : "–"],
+      ["🌵", "Longest dry spell", pl(best, "day"), best ? whF(bs) + " → " + whS(be) : "–"], ["🔁", "Most rain days in a row", pl(wr, "day"), wr ? whF(ws2) + " → " + whS(we2) : "–"]];
+    const recCard = `<div class="card s3"><h3>🏆 Records <span class="r">all-time, since ${whF(since)}</span></h3><div class="recs r4">${RC.map(([e, l, n, d]) => `<div class="rec"><span class="e">${e}</span><div style="min-width:0"><div class="l">${l}</div><div class="n">${n}</div><div class="d">${d}</div></div></div>`).join("")}</div></div>`;
+    // 7. every day: desktop = one timeline to scroll back through; phone = month squares by year, newest first
+    let grid = "";
+    if (!ph) {
+      const dayMs = 864e5, t0 = Date.parse(today + "T00:00:00Z"), first = Math.min(Date.parse(since + "T00:00:00Z"), t0 - 364 * dayMs);
+      const g0 = first - ((new Date(first).getUTCDay() + 6) % 7) * dayMs, gEnd = t0 + (6 - (new Date(t0).getUTCDay() + 6) % 7) * dayMs, nw = Math.round((gEnd - g0) / dayMs + 1) / 7;
+      let cells = "", ts = ""; const monStart = [];
+      for (let t = g0, i = 0; t <= gEnd; t += dayMs, i++) {
+        const k = new Date(t).toISOString().slice(0, 10), o = by[k], w = Math.floor(i / 7);
+        if (k.slice(8) === "01" || i === 0) monStart.push([k, w]);
+        cells += `<i class="${o ? o.k : k > today ? "fut" : "pre"}${k === today ? " today" : ""}${k.slice(5) === "01-01" ? " ny" : ""}"${o ? ` data-d="${k}"` : ""}></i>`;
+        if (i % 7 === 0) { const wk = D.filter((x) => x.d >= k && x.d < new Date(t + 7 * dayMs).toISOString().slice(0, 10)); ts += `<i style="background:${wk.length ? whTC(wk.reduce((a, x) => a + x.mean, 0) / wk.length) : "transparent"}"></i>`; }
+      }
+      const ms = monStart.filter((x, i, a) => !a[i + 1] || a[i + 1][1] !== x[1]);
+      const mons = ms.map(([k, w], i) => `<span class="${k.slice(5, 7) === "01" ? "yl" : ""}" style="grid-column:${w + 1}/span ${((ms[i + 1] || [])[1] ?? nw) - w}">${k.slice(5, 7) === "01" ? k.slice(0, 4) : WH_MN[+k.slice(5, 7) - 1]}</span>`).join("");
+      const cols = `grid-template-columns:repeat(${nw},28px)`;
+      grid = `<div class="card s3"><h3>🗓️ Every day <span class="r">${nw > 53 ? "scroll left to go back · " : ""}hover a day</span></h3><div class="tl" id="tl"><div style="width:${nw * 32 - 4}px"><div class="mons" style="${cols};gap:4px">${mons}</div><div class="ygrid big" style="${cols}">${cells}</div>
+<div class="tstripe" style="display:grid;${cols};gap:4px">${ts}</div></div></div><div class="leg"><span><i style="background:var(--am)"></i>Sunny</span><span><i style="background:var(--gy)"></i>Cloudy</span><span><i style="background:var(--bl)"></i>Rain (3 h+)</span><span><i style="background:var(--pu)"></i>Thunder</span>
+<span class="ts">Bottom stripe = week's average temp <span class="tscale" style="background:linear-gradient(90deg,${[-2, 5, 10, 15, 20, 25].map(whTC).join(",")})"></span>−2° → 25°</span></div></div>`;
+    } else {
+      const blocks = years.map((y) => `<div class="yh">${y}</div><div class="mgrid">${Array.from({ length: 12 }, (_, i) => { const k = `${y}-${String(i + 1).padStart(2, "0")}`, s = mon(k);
+        if (!s) return `<div class="mq ${k > tm ? "fut" : "none"}"><span class="mn">${WH_MN[i]}</span></div>`;
+        return `<div class="mq${k === tm ? " now" : ""}" data-m="${k}" style="background:${whTC(s.avg)}"><span class="mn">${WH_MN[i]}</span><b>${s.avg}°</b><span class="ms">🌧️ ${pl(s.rd, "day")}<br>${s.rh} h of rain${s.n < dim(k) ? `<br><i>${s.n} days</i>` : ""}</span></div>`; }).join("")}</div>`).join("");
+      grid = `<div class="card s3"><h3>🗓️ Every month <span class="r">newest first · tap a month</span></h3>${blocks}
+<div class="leg"><span class="ts">Colour = month's average temp <span class="tscale" style="background:linear-gradient(90deg,${[-2, 5, 10, 15, 20, 25].map(whTC).join(",")})"></span>−2° → 25°</span></div></div>`;
+    }
+    G.innerHTML = `${cmpCard}
+<div class="card s2"><h3>📊 Last ${nL} days <span class="r">low → high, ${ph ? "tap" : "hover"} a day</span></h3>${l30}</div>
+${odCard ? odCard.replace('<div class="card">', '<div class="card s3">') : ""}
+${overlap ? yyCard : ""}${years.length > 1 ? yCard : ""}${recCard}${grid}
+<div class="card s3 hfoot">Source: Met Éireann current conditions (${wEsc(J.source || card._c.weather)}), logged to InfluxDB and kept forever; updated hourly (last ${wHM(J.generated)}). <b>Rain day</b> = 3 h+ of rain or any thunder. <b>Rain</b> hours = hours the condition showed rain (not millimetres). <b>Sunny day</b> = sunny + half of partly-cloudy covers 40 % of daylight.</div>`;
+    const tl = R.getElementById("tl"); if (tl) tl.scrollLeft = tl.scrollWidth;   // opens on the latest 12 months
+    const tip = R.getElementById("tip"), place = (r) => { tip.style.display = "block"; tip.style.left = Math.max(8, Math.min(r.left, innerWidth - tip.offsetWidth - 8)) + "px"; tip.style.top = Math.min(r.bottom + 6, innerHeight - tip.offsetHeight - 8) + "px"; };
+    const show = (e) => {
+      const mq = e.target && e.target.closest && e.target.closest("[data-m]"), mk = mq && mq.dataset.m, ms = mk && mon(mk);
+      if (ms) { tip.innerHTML = `<b>${mName(mk)} ${mk.slice(0, 4)}</b>${ms.n < dim(mk) ? ` <span>(${ms.n} days)</span>` : ""}<br>Avg ${ms.avg}° · highs ${ms.ahi}° · lows ${ms.alo}° <span>(${ms.lo}° → ${ms.hi}°)</span><br>${pl(ms.rd, "rain day")} · ${ms.rh} h rain · top gust ${ms.g} km/h`; place(mq.getBoundingClientRect()); return; }
+      const el = e.target && e.target.closest && e.target.closest("[data-d]"), k = el && el.dataset.d, o = k && by[k]; if (!o) { tip.style.display = "none"; return; }
+      tip.innerHTML = `<b>${whF(o.d)}</b> · ${WH_ICON[o.k]} ${WH_LBL[o.k]}<br>${o.hi}° / ${o.lo}° <span>(avg ${o.mean}°)</span><br>Rain ${o.rain} h · Top gust ${Math.round(o.gust || 0)} km/h`;
+      tip.style.display = "block"; const x = Math.max(8, Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8)); tip.style.left = x + "px"; tip.style.top = Math.min(e.clientY + 14, innerHeight - tip.offsetHeight - 8) + "px"; };
+    if (!ph) G.onmousemove = show; G.onclick = show; G.onmouseleave = () => { tip.style.display = "none"; };
+  },
+};
+
 class WeatherCard extends HTMLElement {
   setConfig(c) { this._c = Object.assign({}, WCD, c || {}); if (this._root) this._build(); }
   getCardSize() { return 14; }
   getGridOptions() { return { columns: "full" }; }
-  connectedCallback() { this._layer = null; if (this._hass) { this._sub(); this._render(true); } // manual map layer resets when the tab is opened again
+  connectedCallback() { if (this._c && this._c.tab === "history") { WH.load(this); clearInterval(this._histT); this._histT = setInterval(() => WH.load(this), 30 * 60000); return; }
+    this._layer = null; if (this._hass) { this._sub(); this._render(true); } // manual map layer resets when the tab is opened again
     this._loadMet(); clearInterval(this._metT); this._metT = setInterval(() => this._loadMet(), 15 * 60000); }
-  disconnectedCallback() { this._unsub(); clearInterval(this._metT); }
+  disconnectedCallback() { this._unsub(); clearInterval(this._metT); clearInterval(this._histT); }
   async _loadMet() { // Met Éireann national outlook: "Overview: …  Friday night: …  Saturday: …" (sections split by 2+ spaces)
     try {
       const r = await fetch(this._c.metOutlook, { cache: "no-cache" }); if (!r.ok) return;
@@ -169,6 +385,7 @@ class WeatherCard extends HTMLElement {
   set hass(h) {
     this._hass = h;
     if (!this._root) { this._root = this.attachShadow({ mode: "open" }); this._build(); }
+    if (this._c.tab === "history") { WH.theme(this); return; }
     this._sub();
     const c = this._c, ids = [c.weather, c.sun, c.storm, c.solar_tomorrow, c.warning_level, c.warning_kind, c.warning_headline, c.warning_expiry, c.metno, c.vis, c.irr, c.moon, c.dawn, c.dusk];
     const sig = ids.map((e) => { const s = h.states[e]; return s ? s.state + JSON.stringify(e === c.weather ? s.attributes : e === c.sun ? [s.attributes.next_rising, s.attributes.next_setting] : "") : "-"; }).join("|");
@@ -176,7 +393,7 @@ class WeatherCard extends HTMLElement {
   }
   _s(e) { return this._hass && this._hass.states[e]; }
   _sub() {
-    if (!this._hass || !this.isConnected || this._subs) return;
+    if (!this._hass || !this.isConnected || this._subs || this._c.tab === "history") return;
     const conn = this._hass.connection, e = this._c.weather;
     this._subs = ["hourly", "daily"].map((t) => conn.subscribeMessage((m) => { this["_" + t] = (m && m.forecast) || []; this._render(); },
       { type: "weather/subscribe_forecast", entity_id: e, forecast_type: t }).catch((err) => { console.warn("weather-card: forecast", t, err); }));
@@ -184,6 +401,7 @@ class WeatherCard extends HTMLElement {
   _unsub() { (this._subs || []).forEach((p) => p && p.then((u) => u && u()).catch(() => {})); this._subs = null; }
   _more(e) { this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: e }, bubbles: true, composed: true })); }
   _build() {
+    if (this._c.tab === "history") { WH.build(this); return; }
     const ph = this._c.layout === "phone";
     this._root.innerHTML = `<style>${WC_CSS}</style><ha-card id="w" class="${ph ? "ph" : "dk"}"><div class="bn"><div class="shield"><ha-icon id="bic" icon="mdi:weather-partly-cloudy"></ha-icon></div><div style="min-width:0"><div class="ht" id="ht"></div><div class="hs" id="hs"></div>${ph ? '<div class="hchips" id="hchips"></div>' : ""}</div>${ph ? "" : '<div class="hchips" id="hchips"></div>'}</div><div class="grid">
 ${(() => { const B = {

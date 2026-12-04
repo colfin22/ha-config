@@ -31,7 +31,8 @@ const MOVED = { "house-security/security": "house-security/cctv", "house-energy/
 const SECTIONS = [
   { id: "weather", dash: "house-weather", tabs: [
       { p: "current", n: "Current", i: "mdi:weather-partly-cloudy" },
-      { p: "forecast", n: "Forecast", i: "mdi:calendar-week" } ] },
+      { p: "forecast", n: "Forecast", i: "mdi:calendar-week" },
+      { p: "history", n: "History", i: "mdi:history" } ] },   // his 04-12: History tab
   { id: "home", dash: HOME_DASH, tabs: [
       { p: "home", n: "Home", i: "mdi:home" },
       { p: "weather-detail", n: "Weather", i: "mdi:weather-cloudy", hidden: true },
