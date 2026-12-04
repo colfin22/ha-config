@@ -51,7 +51,8 @@ const SECTIONS = [
   { id: "security", dash: "house-security", tabs: [
       { p: "cctv", n: "CCTV", i: "mdi:cctv" },          // his 25-11: CCTV first, address /house-security/cctv
       { p: "alarm", n: "Alarm", i: "mdi:shield-check" },   // alarm page at /house-security/alarm
-      { p: "doorbell", n: "Doorbell", i: "mdi:doorbell-video" } ] },
+      { p: "doorbell", n: "Doorbell", i: "mdi:doorbell-video" },
+      { p: "rings", n: "Rings", i: "mdi:bell-ring-outline" } ] },   // 04-12-2026 doorbell ring history (rings-card)
   // Infrastructure: one HA view; its tabs drive the infra page's own tabs inside the iframe
   { id: "infra", dash: "house-infra", inner: true, tabs: [
       { p: "Overview", n: "Overview", i: "mdi:view-dashboard" }, { p: "Compute", n: "Compute", i: "mdi:chip" },
