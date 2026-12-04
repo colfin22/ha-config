@@ -1,0 +1,129 @@
+# Doorbell Quick Reply: plays a pre-recorded message (HA Cloud voice Emily, en-IE)
+# out of the doorbell speaker. The WAVs live on the Docker host that runs Frigate;
+# the SSH key can only run /opt/doorbell-say.sh (forced command, from this host only).
+# Public version: https://github.com/colfin22/ha-doorbell-answer-card
+shell_command:
+  doorbell_say: !secret doorbell_say_command
+
+input_boolean:
+  doorbell_quick_reply_open:
+    name: Doorbell quick reply menu open
+    icon: mdi:message-reply-text
+
+# 04-12: what the card shows while a reply plays / after (the doorbell mic is muted
+# while talking, so the phone can't hear the message itself)
+input_select:
+  doorbell_quick_reply_status:
+    name: Doorbell quick reply status
+    icon: mdi:message-reply-text
+    options: [idle, playing, played, failed]
+    initial: idle
+
+input_text:
+  doorbell_quick_reply_text:
+    name: Doorbell quick reply text
+    icon: mdi:message-reply-text
+    max: 120
+    initial: ""
+
+script:
+  doorbell_quick_reply:
+    alias: Doorbell quick reply
+    icon: mdi:message-reply-text
+    mode: single
+    fields:
+      reply:
+        name: Reply
+        required: true
+        selector:
+          select:
+            options:
+              - label: "Hello, thank you for calling, but we can't get to the door."
+                value: cant_get_to_door
+              - label: "Hello, thank you for calling, but we are not interested."
+                value: not_interested
+              - label: "Hello, thank you for calling, but Cian is not available today."
+                value: cian_not_available
+    variables:
+      names:
+        cant_get_to_door: "We can't get to the door"
+        not_interested: "We are not interested"
+        cian_not_available: "Cian is not available today"
+    sequence:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.doorbell_quick_reply_open
+      - condition: template
+        value_template: "{{ reply in names }}"
+      - action: script.turn_off
+        target:
+          entity_id: script.doorbell_quick_reply_clear
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.doorbell_quick_reply_text
+        data:
+          value: "Playing: {{ names[reply] }}"
+      - action: input_select.select_option
+        target:
+          entity_id: input_select.doorbell_quick_reply_status
+        data:
+          option: playing
+      # returns when the clip has finished playing (doorbell-say.sh sleeps for its length)
+      - action: shell_command.doorbell_say
+        data:
+          reply: "{{ reply }}"
+        response_variable: result
+        continue_on_error: true
+      - if:
+          - condition: template
+            value_template: "{{ result is defined and result.returncode == 0 }}"
+        then:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.doorbell_quick_reply_text
+            data:
+              value: "Played: {{ names[reply] }}"
+          - action: input_select.select_option
+            target:
+              entity_id: input_select.doorbell_quick_reply_status
+            data:
+              option: played
+        else:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.doorbell_quick_reply_text
+            data:
+              value: >-
+                {{ "Didn't play: another message is still playing"
+                   if result is defined and result.returncode == 3
+                   else "Didn't play: " ~ names[reply] }}
+          - action: input_select.select_option
+            target:
+              entity_id: input_select.doorbell_quick_reply_status
+            data:
+              option: failed
+          - action: system_log.write
+            data:
+              level: warning
+              logger: doorbell_quick_reply
+              message: "Quick reply {{ reply }} failed: {{ result if result is defined else 'no response' }}"
+      - action: script.turn_on
+        target:
+          entity_id: script.doorbell_quick_reply_clear
+
+  doorbell_quick_reply_clear:
+    alias: Doorbell quick reply clear status
+    icon: mdi:message-reply-text
+    mode: restart
+    sequence:
+      - delay: 4
+      - action: input_select.select_option
+        target:
+          entity_id: input_select.doorbell_quick_reply_status
+        data:
+          option: idle
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.doorbell_quick_reply_text
+        data:
+          value: ""
