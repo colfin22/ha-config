@@ -3,7 +3,7 @@
  * (resource /local/solar-card.js?v=N — bump on every edit). Read-only: nothing here controls anything.
  * Config: layout: desktop | phone. Tariff times/rates below = his automations (peak 17–19, night 23–08); rate NOW comes from SolarCost.
  */
-const SO_VERSION = "11";
+const SO_VERSION = "20";
 const SO_OLD = ["sensor.myenergi_eddi_generated_today", "sensor.myenergi_eddi_grid_import_today"];   // pre-08-2026 solar + grid import (myenergi)
 const SO = {
   pvE: "sensor.solis_pv_power_east", pvW: "sensor.solis_pv_power_west", pv: "sensor.solis_pv_total_power", soc: "sensor.solis_battery_soc", socMin: "sensor.solis_battery_minimum_soc",
@@ -253,11 +253,16 @@ class SolarCard extends HTMLElement {
     else if (band === "night") c1 = ["good", "Right now", `Night rate · ${rn}`, "Cheapest time of the day: good for the washer, dryer and dishwasher until 08:00." + bar];
     else c1 = ["", "Right now", `Day rate · ${rn}`, (h < 17 ? "Peak rate 17:00–19:00 is coming: run big appliances before 17:00 or after 23:00." : "Night rate from 23:00 is half this.") + bar];
     const c2 = band === "night" ? ["good", "Cheapest next", "Now, until 08:00", `${R.night}c, half the day rate. Day rate ${R.day}c from 08:00.`]
-      : ["good", "Cheapest next", "Night rate from 23:00", `${R.night}c until 08:00, half the day rate. Best time for big appliances tonight.`];
+      : ["good", "Cheapest next", "Night rate from 23:00", `${R.night}c before 08:00 and after 23:00, half the day rate. Best time for big appliances is tonight after 23:00.`];
     const tom = this._n(SO.fcTm), zt = this._n(SO.zeusTm), over = tom != null && tom >= SO.rule_kwh;
-    const c3 = ["", "Tomorrow", `${soF(tom)} kWh solar`, `Solcast ${soF(tom)} · Zeus ${soF(zt)}. ${over ? `Above your ${SO.rule_kwh} kWh rule, so waiting for the sun beats the night rate.` : `Below your ${SO.rule_kwh} kWh rule, so the night rate beats waiting for sun.`}`];
+    const c3 = ["", "Tomorrow", `${soF(tom)} kWh solar <span style="font-size:.78em;font-weight:400;color:var(--c-sec)">forecast tomorrow</span>`, `Solcast ${soF(tom)} · Zeus ${soF(zt)}. ${over ? `Above your ${SO.rule_kwh} kWh rule, so waiting for the sun beats the night rate.` : `Below your ${SO.rule_kwh} kWh rule, so the night rate beats waiting for sun.`}`];
     const soc = this._n(SO.soc), mn = this._n(SO.socMin) || 20, hw = this._v(SO.hw) === "on";
-    const c4 = ["", "Battery & hot water", `${soF(soc, 0)}%${soc != null && soc <= mn ? " · minimum reached" : ""}`, `Zeus expects ${soF(this._n(SO.zeusSoc), 0)}% at the end of tomorrow. Hot water: ${hw ? "done today" : "not yet"}.`];
+    // his 04-12: say what each figure is. Zeus = its "Expected Battery SoC End Tomorrow"; hot water = the daily latch on the Eddi's first "Max temp reached"
+    const zs = this._n(SO.zeusSoc), hwS = this._hass.states[SO.hw], hwAt = hwS ? new Date(hwS.last_changed) : null;
+    // his 04-12: "down to the minimum" is pointless (expected all winter) → only shown when Zeus forecasts ABOVE the minimum
+    const zTxt = zs != null && zs > mn + 0.5 ? `Zeus forecast: battery at ${soF(zs, 0)}% at the end of tomorrow.<br>` : "";
+    const hTxt = hw && hwAt ? `Hot water: tank reached max temp today at ${so2(hwAt.getHours())}:${so2(hwAt.getMinutes())}.` : "Hot water: tank hasn't reached max temp yet today.";
+    const c4 = ["", "Battery & hot water", `${soF(soc, 0)}% <span style="font-size:.78em;font-weight:400;color:var(--c-sec)">battery state of charge</span>${soc != null && soc <= mn ? " · minimum reached" : ""}`, `${zTxt}${hTxt}`];
     this._root.getElementById("next").innerHTML = [c1, c2, c3, c4].map((c) => `<div class="nx ${c[0]}"><div class="t">${c[1]}</div><div class="b">${c[2]}</div><div class="s">${c[3]}</div></div>`).join("");
   }
 
