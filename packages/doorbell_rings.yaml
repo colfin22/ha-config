@@ -1,0 +1,23 @@
+# Doorbell ring history for the Security > Rings page (rings-card, 04-12-2026).
+# Node-RED (tab "Doorbell Webhook") fires the HA event `doorbell_ring` on every
+# button press (data: ts = unix seconds). This sensor keeps the newest 500 ring
+# times in its `rings` attribute (restored across restarts, so it does not depend
+# on recorder retention). State = time of the last ring.
+template:
+  - triggers:
+      - trigger: event
+        event_type: doorbell_ring
+    sensor:
+      - name: Doorbell rings
+        unique_id: doorbell_rings
+        icon: mdi:bell-ring-outline
+        device_class: timestamp
+        state: >-
+          {% set ts = trigger.event.data.ts | default(as_timestamp(now())) | int(0) %}
+          {% set all = ((this.attributes.rings | default([], true)) + [ts]) | unique | sort | list %}
+          {{ (all | last) | as_datetime | as_local }}
+        attributes:
+          rings: >-
+            {% set ts = trigger.event.data.ts | default(as_timestamp(now())) | int(0) %}
+            {% set all = ((this.attributes.rings | default([], true)) + [ts]) | unique | sort | list %}
+            {{ all[-500:] }}

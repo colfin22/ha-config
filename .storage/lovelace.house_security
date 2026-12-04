@@ -2320,6 +2320,47 @@
               ]
             }
           ]
+        },
+        {
+          "title": "Rings",
+          "path": "rings",
+          "icon": "mdi:bell-ring-outline",
+          "type": "sections",
+          "max_columns": 3,
+          "sections": [
+            {
+              "type": "grid",
+              "column_span": 3,
+              "cards": [
+                {
+                  "type": "custom:rings-card",
+                  "layout": "desktop",
+                  "visibility": [
+                    {
+                      "condition": "screen",
+                      "media_query": "(min-width: 768px)"
+                    }
+                  ],
+                  "grid_options": {
+                    "columns": "full"
+                  }
+                },
+                {
+                  "type": "custom:rings-card",
+                  "layout": "phone",
+                  "visibility": [
+                    {
+                      "condition": "screen",
+                      "media_query": "(max-width: 767px)"
+                    }
+                  ],
+                  "grid_options": {
+                    "columns": "full"
+                  }
+                }
+              ]
+            }
+          ]
         }
       ]
     }
