@@ -3,7 +3,7 @@
  * (resource /local/solar-card.js?v=N — bump on every edit). Read-only: nothing here controls anything.
  * Config: layout: desktop | phone. Tariff times/rates below = his automations (peak 17–19, night 23–08); rate NOW comes from SolarCost.
  */
-const SO_VERSION = "10";
+const SO_VERSION = "11";
 const SO_OLD = ["sensor.myenergi_eddi_generated_today", "sensor.myenergi_eddi_grid_import_today"];   // pre-08-2026 solar + grid import (myenergi)
 const SO = {
   pvE: "sensor.solis_pv_power_east", pvW: "sensor.solis_pv_power_west", pv: "sensor.solis_pv_total_power", soc: "sensor.solis_battery_soc", socMin: "sensor.solis_battery_minimum_soc",
@@ -140,7 +140,7 @@ class SolarCard extends HTMLElement {
       const ax = x1 + (x2 - x1) * t0, ay = y1 + (y2 - y1) * t0, bx = x1 + (x2 - x1) * t1, by = y1 + (y2 - y1) * t1;
       const nx = y2 - y1, ny = -(x2 - x1), L = Math.hypot(nx, ny), ox = nx / L * 8, oy = ny / L * 8;
       g += `<polygon points="${ax},${ay} ${bx},${by} ${bx + ox},${by + oy} ${ax + ox},${ay + oy}" fill="${on ? "#35c9e633" : "#0e1420"}" stroke="${on ? "#35c9e6" : "#4a6286"}" stroke-width="1.2"/>`; } return g; };
-    const X0 = 60, X1 = 320, XE = 400, G = 392, F1 = 302, F2 = 214, RX = (X0 + X1) / 2, RY = 110, EXT = G - 84;
+    const X0 = 60, X1 = 320, XE = 400, G = 392, F1 = 302, F2 = 214, RX = (X0 + X1) / 2, RY = 66, EXT = G - 84;
     let s = `<svg viewBox="0 0 460 470">`;
     s += `<rect x="0" y="0" width="460" height="392" rx="14" fill="${day ? "#13304f" : "#0b1226"}"/>`;
     s += day ? `<circle cx="36" cy="44" r="15" fill="#ffd166"/><circle cx="36" cy="44" r="25" fill="#ffd16622"/>` : `<circle cx="420" cy="44" r="13" fill="#e7ecf5"/><circle cx="426" cy="39" r="11" fill="#0b1226"/>`;
@@ -153,13 +153,14 @@ class SolarCard extends HTMLElement {
     s += `<text x="${X0}" y="${G + 16}" font-size="10.5" fill="${TX}" text-anchor="middle">FRONT</text><text x="${XE}" y="${G + 16}" font-size="10.5" fill="${TX}" text-anchor="middle">REAR</text>`;
     s += panelRow(X0 + 8, F2 - 5, RX - 12, RY + 5, day && pvE > 20, 4);
     s += panelRow(RX + 12, RY + 5, X1 - 8, F2 - 5, day && pvW > 20, 5);
-    const mx = (X0 + RX) / 2, my = (F2 + RY) / 2, nx2 = (RX + X1) / 2;
-    s += `<text x="${mx - 24}" y="${my - 18}" text-anchor="middle" font-size="12" fill="#ffc94d" transform="rotate(-38 ${mx - 24} ${my - 18})">East · front · ${Math.round(pvE)} W</text>`;
-    s += `<text x="${nx2 + 24}" y="${my - 18}" text-anchor="middle" font-size="12" fill="#ffc94d" transform="rotate(38 ${nx2 + 24} ${my - 18})">West · rear · ${Math.round(pvW)} W</text>`;
+    const mx = (X0 + RX) / 2, my = (F2 + RY) / 2, nx2 = (RX + X1) / 2, ang = Math.atan2(F2 - RY, RX - X0), deg = ang * 180 / Math.PI;
+    const lo = 26, lx = Math.sin(ang) * lo, ly = Math.cos(ang) * lo; // offset outward, perpendicular to the roof
+    s += `<text x="${mx - lx}" y="${my - ly}" text-anchor="middle" font-size="12" fill="#ffc94d" transform="rotate(${-deg} ${mx - lx} ${my - ly})">East · front · ${Math.round(pvE)} W</text>`;
+    s += `<text x="${nx2 + lx}" y="${my - ly}" text-anchor="middle" font-size="12" fill="#ffc94d" transform="rotate(${deg} ${nx2 + lx} ${my - ly})">West · rear · ${Math.round(pvW)} W</text>`;
     const bw = 46, bh = 24, bx = RX - bw / 2, by = 172, low = soc <= socMin;
     s += `<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="6" fill="#0e1420" stroke="#3ddc84" stroke-width="2"/><rect x="${bx + 3}" y="${by + 3}" width="${(bw - 6) * Math.min(100, soc) / 100}" height="${bh - 6}" rx="4" fill="${low ? "#ffc94d" : "#3ddc84"}" opacity=".8"/><rect x="${bx + bw}" y="${by + 8}" width="4" height="8" rx="2" fill="#3ddc84"/>`;
-    s += `<text x="${bx + bw / 2}" y="${by + 16.5}" text-anchor="middle" font-size="11.5" font-weight="600" fill="#fff">${soc}%</text><text x="${bx + bw / 2}" y="${by - 8}" text-anchor="middle" font-size="11" fill="#3ddc84">Battery ${bOut > 20 ? "· ↓ " + Math.round(bOut) + " W" : bIn > 20 ? "· ↑ " + Math.round(bIn) + " W" : ""}</text>`;
-    if (low) s += `<text x="${bx + bw / 2}" y="${by - 21}" text-anchor="middle" font-size="10" fill="#ffc94d">minimum ${Math.round(socMin)} %</text>`;
+    s += `<text x="${bx + bw / 2}" y="${by + 16.5}" text-anchor="middle" font-size="11.5" font-weight="600" fill="#fff">${soc}%</text><text x="${bx - 10}" y="${by + 9}" text-anchor="end" font-size="11" fill="#3ddc84">Battery</text><text x="${bx - 10}" y="${by + 23}" text-anchor="end" font-size="11" fill="#3ddc84">${bOut > 20 ? "↓ " + Math.round(bOut) + " W" : bIn > 20 ? "↑ " + Math.round(bIn) + " W" : ""}</text>`;
+    if (low) s += `<text x="${bx - 10}" y="${by - 5}" text-anchor="end" font-size="10" fill="#ffc94d">minimum ${Math.round(socMin)} %</text>`;
     const hx = X1 - 50, hy = F2 + 22;
     s += `<rect x="${hx}" y="${hy}" width="22" height="56" rx="10" fill="${hw ? "#8a3b2b" : "#1f2a44"}" stroke="#c7d0e0" stroke-width="1"/><text x="${hx - 8}" y="${hy + 22}" text-anchor="end" font-size="11" fill="${TX}">Hot Press</text><text x="${hx - 8}" y="${hy + 36}" text-anchor="end" font-size="10.5" fill="${hw ? "#3ddc84" : TX}">${hw ? "hot water ✓" : "heating"} · Eddi ${eddi}</text>`;
     s += `<text x="${RX + 14}" y="${F1 + 46}" text-anchor="middle" font-size="26" font-weight="500" fill="#fff">${house} W</text><text x="${RX + 14}" y="${F1 + 63}" text-anchor="middle" font-size="11" fill="#35c9e6">House now</text>`;
