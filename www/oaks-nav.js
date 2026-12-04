@@ -753,7 +753,8 @@ class OaksFbar extends HTMLElement {
         const known = SECTIONS.some((x) => x.dash === dash);
         if (!known) { go("/" + u); return; }
         if (V2_ROW === dash) { V2_ROW = null; if (dash === HOME_DASH) window.dispatchEvent(new CustomEvent("oaks-home-tab", { detail: { k: "none" } })); }
-        else { V2_ROW = dash; if (dash === HOME_DASH && !/^\/(smart-home\/home|home-test)/.test(location.pathname)) go(location.pathname.startsWith("/" + V2_TEST) ? location.pathname : "/" + HOME_DASH + "/home"); }
+        else { V2_ROW = dash; if (dash === HOME_DASH && !/^\/(smart-home\/home|home-test)/.test(location.pathname)) go(location.pathname.startsWith("/" + V2_TEST) ? location.pathname : "/" + HOME_DASH + "/home");
+          else if (dash !== HOME_DASH && location.pathname.split("/")[1] !== dash) { const fs = SECTIONS.find((x) => x.dash === dash), ft = !fs.inner && fs.tabs.find((t) => !t.hidden && !t.url); if (ft) go("/" + dash + "/" + ft.p); } }   // his 04-12: phone section press opens its default page (Household→Rooms, Energy→Heating, Security→CCTV, Weather→Current)
         this._sig = ""; const h = document.querySelector("home-assistant"); this.update(h.hass, document.querySelector("oaks-nav")._where()); return; }
       const ht = e.target.closest("[data-htab]"); if (ht) { e.preventDefault(); window.dispatchEvent(new CustomEvent("oaks-home-tab", { detail: { k: ht.dataset.htab } })); return; }
       const a = e.target.closest("[data-go]"); if (a) { e.preventDefault(); go(a.dataset.go); return; }
