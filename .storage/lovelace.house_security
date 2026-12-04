@@ -2045,6 +2045,255 @@
                         "action": "navigate",
                         "navigation_path": "/house-security/cctv"
                       }
+                    },
+                    {
+                      "type": "icon",
+                      "icon": "mdi:message-reply-text",
+                      "title": "Quick reply",
+                      "style": {
+                        "position": "absolute",
+                        "top": "88%",
+                        "left": "50%",
+                        "width": "64px",
+                        "height": "64px",
+                        "border-radius": "50%",
+                        "display": "flex",
+                        "align-items": "center",
+                        "justify-content": "center",
+                        "color": "white",
+                        "--mdc-icon-size": "32px",
+                        "box-shadow": "0 2px 8px rgba(0,0,0,0.5)",
+                        "background": "#455a64"
+                      },
+                      "tap_action": {
+                        "action": "perform-action",
+                        "perform_action": "input_boolean.toggle",
+                        "target": {
+                          "entity_id": "input_boolean.doorbell_quick_reply_open"
+                        }
+                      }
+                    },
+                    {
+                      "type": "custom:advanced-camera-card-conditional",
+                      "conditions": [
+                        {
+                          "condition": "state",
+                          "entity": "input_boolean.doorbell_quick_reply_open",
+                          "state": "on"
+                        }
+                      ],
+                      "elements": [
+                        {
+                          "type": "service-button",
+                          "title": "We can't get to the door",
+                          "service": "script.doorbell_quick_reply",
+                          "service_data": {
+                            "reply": "cant_get_to_door"
+                          },
+                          "style": {
+                            "position": "absolute",
+                            "top": "52%",
+                            "left": "50%",
+                            "width": "min(86%, 420px)",
+                            "background": "rgba(20,20,20,0.82)",
+                            "border-radius": "24px",
+                            "color": "white",
+                            "--mdc-theme-primary": "white",
+                            "--primary-color": "white",
+                            "font-size": "16px",
+                            "padding": "4px 0",
+                            "box-shadow": "0 2px 8px rgba(0,0,0,0.5)",
+                            "text-align": "center"
+                          }
+                        },
+                        {
+                          "type": "service-button",
+                          "title": "We are not interested",
+                          "service": "script.doorbell_quick_reply",
+                          "service_data": {
+                            "reply": "not_interested"
+                          },
+                          "style": {
+                            "position": "absolute",
+                            "top": "63%",
+                            "left": "50%",
+                            "width": "min(86%, 420px)",
+                            "background": "rgba(20,20,20,0.82)",
+                            "border-radius": "24px",
+                            "color": "white",
+                            "--mdc-theme-primary": "white",
+                            "--primary-color": "white",
+                            "font-size": "16px",
+                            "padding": "4px 0",
+                            "box-shadow": "0 2px 8px rgba(0,0,0,0.5)",
+                            "text-align": "center"
+                          }
+                        },
+                        {
+                          "type": "service-button",
+                          "title": "Cian is not available today",
+                          "service": "script.doorbell_quick_reply",
+                          "service_data": {
+                            "reply": "cian_not_available"
+                          },
+                          "style": {
+                            "position": "absolute",
+                            "top": "74%",
+                            "left": "50%",
+                            "width": "min(86%, 420px)",
+                            "background": "rgba(20,20,20,0.82)",
+                            "border-radius": "24px",
+                            "color": "white",
+                            "--mdc-theme-primary": "white",
+                            "--primary-color": "white",
+                            "font-size": "16px",
+                            "padding": "4px 0",
+                            "box-shadow": "0 2px 8px rgba(0,0,0,0.5)",
+                            "text-align": "center"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "custom:advanced-camera-card-conditional",
+                      "conditions": [
+                        {
+                          "condition": "state",
+                          "entity": "input_select.doorbell_quick_reply_status",
+                          "state": "playing"
+                        }
+                      ],
+                      "elements": [
+                        {
+                          "type": "icon",
+                          "icon": "mdi:volume-high",
+                          "title": "Playing",
+                          "style": {
+                            "position": "absolute",
+                            "top": "76%",
+                            "left": "calc(50% - min(43%, 210px) + 30px)",
+                            "color": "white",
+                            "--mdc-icon-size": "22px",
+                            "z-index": "2",
+                            "pointer-events": "none"
+                          }
+                        },
+                        {
+                          "type": "state-label",
+                          "entity": "input_text.doorbell_quick_reply_text",
+                          "style": {
+                            "position": "absolute",
+                            "top": "76%",
+                            "left": "50%",
+                            "width": "min(86%, 420px)",
+                            "box-sizing": "border-box",
+                            "background": "rgba(20,20,20,0.82)",
+                            "border-radius": "24px",
+                            "color": "white",
+                            "font-size": "16px",
+                            "padding": "10px 44px",
+                            "box-shadow": "0 2px 8px rgba(0,0,0,0.5)",
+                            "text-align": "center",
+                            "white-space": "nowrap",
+                            "overflow": "hidden",
+                            "text-overflow": "ellipsis"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "custom:advanced-camera-card-conditional",
+                      "conditions": [
+                        {
+                          "condition": "state",
+                          "entity": "input_select.doorbell_quick_reply_status",
+                          "state": "played"
+                        }
+                      ],
+                      "elements": [
+                        {
+                          "type": "icon",
+                          "icon": "mdi:check-bold",
+                          "title": "Played",
+                          "style": {
+                            "position": "absolute",
+                            "top": "76%",
+                            "left": "calc(50% - min(43%, 210px) + 30px)",
+                            "color": "#66bb6a",
+                            "--mdc-icon-size": "22px",
+                            "z-index": "2",
+                            "pointer-events": "none"
+                          }
+                        },
+                        {
+                          "type": "state-label",
+                          "entity": "input_text.doorbell_quick_reply_text",
+                          "style": {
+                            "position": "absolute",
+                            "top": "76%",
+                            "left": "50%",
+                            "width": "min(86%, 420px)",
+                            "box-sizing": "border-box",
+                            "background": "rgba(20,20,20,0.82)",
+                            "border-radius": "24px",
+                            "color": "white",
+                            "font-size": "16px",
+                            "padding": "10px 44px",
+                            "box-shadow": "0 2px 8px rgba(0,0,0,0.5)",
+                            "text-align": "center",
+                            "white-space": "nowrap",
+                            "overflow": "hidden",
+                            "text-overflow": "ellipsis"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "custom:advanced-camera-card-conditional",
+                      "conditions": [
+                        {
+                          "condition": "state",
+                          "entity": "input_select.doorbell_quick_reply_status",
+                          "state": "failed"
+                        }
+                      ],
+                      "elements": [
+                        {
+                          "type": "icon",
+                          "icon": "mdi:alert",
+                          "title": "Didn't play",
+                          "style": {
+                            "position": "absolute",
+                            "top": "76%",
+                            "left": "calc(50% - min(43%, 210px) + 30px)",
+                            "color": "#ef5350",
+                            "--mdc-icon-size": "22px",
+                            "z-index": "2",
+                            "pointer-events": "none"
+                          }
+                        },
+                        {
+                          "type": "state-label",
+                          "entity": "input_text.doorbell_quick_reply_text",
+                          "style": {
+                            "position": "absolute",
+                            "top": "76%",
+                            "left": "50%",
+                            "width": "min(86%, 420px)",
+                            "box-sizing": "border-box",
+                            "background": "rgba(20,20,20,0.82)",
+                            "border-radius": "24px",
+                            "color": "white",
+                            "font-size": "16px",
+                            "padding": "10px 44px",
+                            "box-shadow": "0 2px 8px rgba(0,0,0,0.5)",
+                            "text-align": "center",
+                            "white-space": "nowrap",
+                            "overflow": "hidden",
+                            "text-overflow": "ellipsis"
+                          }
+                        }
+                      ]
                     }
                   ],
                   "dimensions": {
