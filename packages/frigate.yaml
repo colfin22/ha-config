@@ -23,6 +23,22 @@ command_line:
         {{ ns.n }}
 
   - sensor:
+      name: "Frigate Overnight Animals"
+      unique_id: frigate_overnight_animals
+      icon: mdi:paw
+      scan_interval: 300
+      command: !secret frigate_ssh_animals_command
+      # JSON {cat,dog,fox,bird} = cameras with a CONFIRMED Frigate event since
+      # midnight (04-12-2026: replaces reading image.<cam>_<label>, which also
+      # updates for below-threshold guesses - a cat scored 72 % fox).
+      value_template: "{{ value_json.values() | sum }}"
+      json_attributes:
+        - cat
+        - dog
+        - fox
+        - bird
+
+  - sensor:
       name: "Frigate Overnight Best Camera"
       unique_id: frigate_overnight_best_camera
       icon: mdi:cctv

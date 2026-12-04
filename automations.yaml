@@ -553,34 +553,21 @@
     03-08-2026 after the sensor was down for two days and the automation reported
     All Clear off no data). If a person was detected, sends a high-priority alert
     with a snapshot and notes any other animals spotted. If no person, sends an all-clear
-    with any cats, dogs or birds mentioned.
+    with any cats, dogs, foxes or birds mentioned. Animals come from
+    sensor.frigate_overnight_animals = confirmed Frigate events only (since 04-12-2026; it was
+    image.<cam>_<label>, which also updated for a cat scored 72 % fox).
   triggers:
   - platform: time
     at: 07:00:00
   actions:
   - variables:
-      other_line: "{% set midnight = today_at('00:00') | as_timestamp %}{% set cat_n
-        = namespace(n=0) %}{% for img in ['image.doorbell_cat','image.front_car_cat','image.front_van_cat','image.rear_door_cat','image.rear_shed_cat']
-        %}{% if states(img) not in ('unknown','unavailable') and as_timestamp(states(img),
-        0) > midnight %}{% set cat_n.n = cat_n.n + 1 %}{% endif %}{% endfor %}{% set
-        dog_n = namespace(n=0) %}{% for img in ['image.doorbell_dog','image.front_car_dog','image.front_van_dog','image.rear_door_dog','image.rear_shed_dog']
-        %}{% if states(img) not in ('unknown','unavailable') and as_timestamp(states(img),
-        0) > midnight %}{% set dog_n.n = dog_n.n + 1 %}{% endif %}{% endfor %}{% set
-        bird_n = namespace(n=0) %}{% for img in ['image.doorbell_bird','image.front_car_bird','image.front_van_bird','image.rear_door_bird','image.rear_shed_bird']
-        %}{% if states(img) not in ('unknown','unavailable') and as_timestamp(states(img),
-        0) > midnight %}{% set bird_n.n = bird_n.n + 1 %}{% endif %}{% endfor %}{%
-        set fox_n = namespace(n=0) %}{% for img in ['image.doorbell_fox','image.front_car_fox','image.front_van_fox','image.rear_door_fox','image.rear_shed_fox']
-        %}{% if states(img) not in ('unknown','unavailable') and as_timestamp(states(img),
-        0) > midnight %}{% set fox_n.n = fox_n.n + 1 %}{% endif %}{% endfor %}{% set
-        parts = namespace(list=[]) %}{% if cat_n.n > 0 %}{% set parts.list = parts.list
-        + ['\U0001F431 Cat' + (' ×' + cat_n.n | string if cat_n.n > 1 else '')] %}{%
-        endif %}{% if dog_n.n > 0 %}{% set parts.list = parts.list + ['\U0001F436
-        Dog' + (' ×' + dog_n.n | string if dog_n.n > 1 else '')] %}{% endif %}{% if
-        fox_n.n > 0 %}{% set parts.list = parts.list + ['\U0001F98A Fox' + (' ×' +
-        fox_n.n | string if fox_n.n > 1 else '')] %}{% endif %}{% if bird_n.n > 0
-        %}{% set parts.list = parts.list + ['\U0001F426 Bird' + (' ×' + bird_n.n |
-        string if bird_n.n > 1 else '')] %}{% endif %}{{ parts.list | join('  ·  ')
-        }}"
+      other_line: "{% set a = states.sensor.frigate_overnight_animals.attributes
+        if states.sensor.frigate_overnight_animals is not none else {} %}{% set
+        parts = namespace(list=[]) %}{% for lab, icon in [('cat', '\U0001F431 Cat'),
+        ('dog', '\U0001F436 Dog'), ('fox', '\U0001F98A Fox'), ('bird', '\U0001F426
+        Bird')] %}{% set n = a.get(lab, 0) | int(0) %}{% if n > 0 %}{% set parts.list
+        = parts.list + [icon + (' ×' + n | string if n > 1 else '')] %}{% endif %}{%
+        endfor %}{{ parts.list | join('  ·  ') }}"
   - choose:
     - conditions:
       - condition: template
