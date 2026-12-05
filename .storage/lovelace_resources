@@ -6,7 +6,7 @@
     "items": [
       {
         "id": "06354bb8e733487e9d0ce2fe98d96af5",
-        "url": "/local/community/button-card/button-card.js?v=146194325430",
+        "url": "/local/community/button-card/button-card.js?v=146194325-v7.1.1",
         "type": "module"
       },
       {
@@ -16,7 +16,7 @@
       },
       {
         "id": "080924d3819948b3a3acf2e02ab774a4",
-        "url": "/browser_mod.js?automatically-added&3.4.2",
+        "url": "/browser_mod.js?3.5.0",
         "type": "module"
       },
       {
@@ -41,72 +41,72 @@
       },
       {
         "id": "4dcbaa4eccd541648fcc310578468c68",
-        "url": "/local/cctv-card.js?v=36",
+        "url": "/local/cctv-card.js?v=37",
         "type": "module"
       },
       {
         "id": "d9cfb2aa2826419481121c12f6b25a8c",
-        "url": "/local/security-card.js?v=9",
+        "url": "/local/security-card.js?v=10",
         "type": "module"
       },
       {
         "id": "bb6fe73b5dfa41c0841d950e52316a41",
-        "url": "/local/home-card.js?v=18",
+        "url": "/local/home-card.js?v=19",
         "type": "module"
       },
       {
         "id": "a5b00f99a4064df1a0f8882e75cb1569",
-        "url": "/local/room-card.js?v=11",
+        "url": "/local/room-card.js?v=12",
         "type": "module"
       },
       {
         "id": "f3395ba2401a4413b6d39abef92d4b8a",
-        "url": "/local/solar-card.js?v=24",
+        "url": "/local/solar-card.js?v=25",
         "type": "module"
       },
       {
         "id": "83a9ba261e054cd1a580cd4288a73f70",
-        "url": "/local/climate-card.js?v=21",
+        "url": "/local/climate-card.js?v=22",
         "type": "module"
       },
       {
         "id": "ca9f07f101f34604a08d329f1ee0ad07",
-        "url": "/local/appliances-card.js?v=2",
+        "url": "/local/appliances-card.js?v=3",
         "type": "module"
       },
       {
         "id": "63ad839d5fa14d0b9d17efaf09b34043",
-        "url": "/local/cars-card.js?v=7",
+        "url": "/local/cars-card.js?v=9",
         "type": "module"
       },
       {
         "id": "12787fbd92c6420588e7e69cf3e6215a",
-        "url": "/local/cctv-where-card.js?v=24",
+        "url": "/local/cctv-where-card.js?v=25",
         "type": "module"
       },
       {
         "id": "acae53dfde9b4d88bba570b5caaf5cf7",
-        "url": "/local/cctv-strip-card.js?v=5",
+        "url": "/local/cctv-strip-card.js?v=6",
         "type": "module"
       },
       {
         "id": "9c1b2399e99c4030ba700ce80be44e4a",
-        "url": "/local/weather-card.js?v=12",
+        "url": "/local/weather-card.js?v=13",
         "type": "module"
       },
       {
         "id": "8b3cd6ee846d40f7aacf38098d6adcf8",
-        "url": "/local/live-house-card.js?v=57",
+        "url": "/local/live-house-card.js?v=59",
         "type": "module"
       },
       {
         "id": "8941520a517f4038b6cdf6be8abad2d9",
-        "url": "/flightradar24/flightradar24-card.js?v=v2.7.0",
+        "url": "/flightradar24/flightradar24-card.js?v=v2.8.0",
         "type": "module"
       },
       {
         "id": "eb03bfe0b42b4ad58c50c20b1632d330",
-        "url": "/flightradar24/flightradar24-tracking-card.js?v=v2.7.0",
+        "url": "/flightradar24/flightradar24-tracking-card.js?v=v2.8.0",
         "type": "module"
       },
       {
@@ -116,7 +116,7 @@
       },
       {
         "id": "a7ba116213004df087dc6e0077df92e9",
-        "url": "/local/away-card.js?v=7",
+        "url": "/local/away-card.js?v=8",
         "type": "module"
       },
       {
@@ -126,27 +126,27 @@
       },
       {
         "id": "373dc8790f2444afab9e5983582ab8ec",
-        "url": "/local/oaks-nav.js?v=85",
+        "url": "/local/oaks-nav.js?v=86",
         "type": "module"
       },
       {
         "id": "c3e49b3983714aa180b09558cd5f4bf2",
-        "url": "/local/home-v2-card.js?v=64",
+        "url": "/local/home-v2-card.js?v=67",
         "type": "module"
       },
       {
         "id": "cd30d55c9b074ee8bb1ce8327f97c45f",
-        "url": "/local/community/calendar-card-pro/calendar-card-pro.js?v=939311749-v6.1.1",
+        "url": "/local/community/calendar-card-pro/calendar-card-pro.js?v=939311749-v6.2.0",
         "type": "module"
       },
       {
         "id": "6e16883380224051aef3e8a27c21bf7d",
-        "url": "/local/cctv-page-card.js?v=1",
+        "url": "/local/cctv-page-card.js?v=2",
         "type": "module"
       },
       {
         "id": "942f4af39c464edea229a8883aa76370",
-        "url": "/local/rings-card.js?v=2",
+        "url": "/local/rings-card.js?v=3",
         "type": "module"
       }
     ]

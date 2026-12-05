@@ -130,19 +130,19 @@ Oaks:
       # identity: the cyan accent and the green/red/amber/purple state hues carry
       # over, but darkened — #3ddc84 and #ffc94d are illegible on white.
       # --- base ---
-      primary-color: "#1a8fa8"                  # the infra cyan, darkened for contrast
-      accent-color: "#1a8fa8"                   # badges (updates, notifications) — cyan, not green
+      primary-color: "#137a90"                  # the infra cyan, darkened for contrast
+      accent-color: "#137a90"                   # badges (updates, notifications) — cyan, not green
       dark-primary-color: "#12707f"
       light-primary-color: "#7fdcee"
 
       primary-background-color: "#f2f5fa"       # cool light, echoing the navy family
       secondary-background-color: "#e7ecf5"
       clear-background-color: "#ffffff"
-      divider-color: "#d7dfec"
+      divider-color: "#a3b0c6"
 
       primary-text-color: "#0f1830"             # the page's own deep navy, as ink
       text-primary-color: "#0f1830"
-      secondary-text-color: "#46536e"           # straight from the page palette
+      secondary-text-color: "#3a4560"           # straight from the page palette
       disabled-text-color: "#9aa7c2"
 
       # --- cards ---
@@ -150,21 +150,21 @@ Oaks:
       ha-card-background: "#ffffff"
       ha-card-border-radius: "12px"
       ha-card-border-width: "1px"
-      ha-card-border-color: "#d7dfec"
+      ha-card-border-color: "#a3b0c6"
       ha-card-box-shadow: "none"
 
       # --- header / sidebar ---
       app-header-background-color: "#ffffff"
       app-header-text-color: "#0f1830"
-      app-header-selection-bar-color: "#1a8fa8"
+      app-header-selection-bar-color: "#137a90"
       sidebar-background-color: "#ffffff"
       sidebar-text-color: "#2c3a5a"
       sidebar-icon-color: "#55637f"
-      sidebar-selected-text-color: "#1a8fa8"
-      sidebar-selected-icon-color: "#1a8fa8"
+      sidebar-selected-text-color: "#137a90"
+      sidebar-selected-icon-color: "#137a90"
 
       # --- icons / states ---
-      state-icon-color: "#46536e"
+      state-icon-color: "#3a4560"
       paper-item-icon-color: "#55637f"
       paper-item-icon-active-color: "#c98a06"   # amber, darkened
       state-icon-active-color: "#c98a06"
@@ -187,37 +187,37 @@ Oaks:
       info-color: "#7c53d6"
 
       # --- Material surfaces ---
-      mdc-theme-primary: "#1a8fa8"
+      mdc-theme-primary: "#137a90"
       mdc-theme-on-primary: "#ffffff"
       mdc-theme-surface: "#ffffff"
       mdc-theme-on-surface: "#0f1830"
       mdc-theme-text-primary-on-background: "#0f1830"
-      mdc-theme-text-secondary-on-background: "#46536e"
+      mdc-theme-text-secondary-on-background: "#3a4560"
 
       mdc-select-fill-color: "#f2f5fa"
       mdc-select-ink-color: "#0f1830"
-      mdc-select-label-ink-color: "#46536e"
+      mdc-select-label-ink-color: "#3a4560"
       mdc-select-idle-line-color: "#c8d2e4"
-      mdc-select-hover-line-color: "#1a8fa8"
+      mdc-select-hover-line-color: "#137a90"
       mdc-select-dropdown-icon-color: "#55637f"
 
       mdc-text-field-fill-color: "#f2f5fa"
       mdc-text-field-ink-color: "#0f1830"
-      mdc-text-field-label-ink-color: "#46536e"
+      mdc-text-field-label-ink-color: "#3a4560"
       mdc-text-field-idle-line-color: "#c8d2e4"
-      mdc-text-field-hover-line-color: "#1a8fa8"
+      mdc-text-field-hover-line-color: "#137a90"
 
       mdc-menu-surface-fill-color: "#ffffff"
       mdc-list-item-ink-color: "#0f1830"
-      mdc-ripple-color: "#1a8fa8"
+      mdc-ripple-color: "#137a90"
       ha-dialog-surface-background: "#ffffff"
 
       # --- inputs / misc ---
       input-fill-color: "#f2f5fa"
       input-ink-color: "#0f1830"
-      input-label-ink-color: "#46536e"
+      input-label-ink-color: "#3a4560"
       input-idle-line-color: "#c8d2e4"
-      input-hover-line-color: "#1a8fa8"
+      input-hover-line-color: "#137a90"
       input-dropdown-icon-color: "#55637f"
       markdown-code-background-color: "#eef2f8"
       code-editor-background-color: "#eef2f8"
@@ -237,10 +237,23 @@ Oaks:
       state-alarm_control_panel-triggered-color: "#d93a3a"
 
       # --- updates: informational, not a status alarm -> the theme's own accent ---
-      state-update-on-color: "#1a8fa8"
+      state-update-on-color: "#137a90"
       state-update-off-color: "#8090ad"
       state-update-installing-color: "#c98a06"
 
       # --- input_boolean (incl. the Away 24h+ toggle): purple when enabled ---
       state-input_boolean-on-color: "#7c53d6"
       state-input_boolean-off-color: "#8090ad"
+
+      # --- named light-mode colours (05-12-2026) ---
+      # The custom cards read these in light mode (var(--oaks-lt-*, <their dark colour>)).
+      # Deliberately NOT set in dark mode, so dark keeps each card's own colours.
+      # Text-safe: each is >= 4.8:1 on white and on secondary-background #e7ecf5.
+      oaks-lt-cyan: "#0f6f84"
+      oaks-lt-green: "#136f40"
+      oaks-lt-amber: "#955600"
+      oaks-lt-orange: "#a84b00"
+      oaks-lt-red: "#c62828"
+      oaks-lt-purple: "#6a3fd4"
+      oaks-lt-blue: "#2a64a8"
+      oaks-lt-grey: "#4f5b75"
