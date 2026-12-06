@@ -41,6 +41,7 @@ class RegistryEngine:
         self.event_bus = event_bus
         self.store = Store(hass, 2, REGISTRY_STORAGE_KEY)
         self._save_lock = asyncio.Lock()
+        self._last_saved_tariffs: dict[str, Any] | None = None
         # Finance tariff resilience: keep the canonical tariff configuration in
         # a dedicated HA Store as a recovery copy. Integration upgrades replace
         # code files, never this HA storage. The registry remains authoritative;
@@ -49,8 +50,8 @@ class RegistryEngine:
         self.data: dict[str, Any] = {
             "schema_version": 4,
             "devices": [],
-            "rooms": DEFAULT_ROOMS,
-            "groups": DEFAULT_GROUPS,
+            "rooms": copy.deepcopy(DEFAULT_ROOMS),
+            "groups": copy.deepcopy(DEFAULT_GROUPS),
             "backups": [],
             "audit": [],
             "entity_mappings": {},
@@ -67,8 +68,8 @@ class RegistryEngine:
             # Preserve older data but ensure required keys exist
             self.data.update(stored)
             self.data.setdefault("devices", [])
-            self.data.setdefault("rooms", DEFAULT_ROOMS)
-            self.data.setdefault("groups", DEFAULT_GROUPS)
+            self.data.setdefault("rooms", copy.deepcopy(DEFAULT_ROOMS))
+            self.data.setdefault("groups", copy.deepcopy(DEFAULT_GROUPS))
             self.data.setdefault("backups", [])
             self.data.setdefault("audit", [])
             self.data["audit"] = list(self.data.get("audit", []))[-MAX_AUDIT_ENTRIES:]
@@ -108,7 +109,7 @@ class RegistryEngine:
             "operating_mode_entity", "target_temperature_entity", "jaz_entity",
             "heat_carrier_forward_entity", "heat_carrier_return_entity",
             "source_in_temperature_entity", "source_out_temperature_entity",
-            "source_pump_speed_entity", "heat_carrier_pump_speed_entity", "compressor_activity_entity",
+            "source_pump_speed_entity", "heat_carrier_pump_speed_entity", "compressor_activity_entity", "heating_active_entity",
             "compressor_speed_entity", "compressor_target_speed_entity",
             "dhw_target_temperature_entity",
         )
@@ -191,8 +192,9 @@ class RegistryEngine:
             snapshot = copy.deepcopy(self.data)
             await self.store.async_save(snapshot)
             tariffs = snapshot.get("sources", {}).get("tariffs")
-            if isinstance(tariffs, dict):
-                await self.tariff_store.async_save(dict(tariffs))
+            if isinstance(tariffs, dict) and tariffs != self._last_saved_tariffs:
+                await self.tariff_store.async_save(copy.deepcopy(tariffs))
+                self._last_saved_tariffs = copy.deepcopy(tariffs)
 
     def build_device(
         self,
@@ -253,6 +255,7 @@ class RegistryEngine:
         source_pump_speed_entity: str | None = None,
         heat_carrier_pump_speed_entity: str | None = None,
         compressor_activity_entity: str | None = None,
+        heating_active_entity: str | None = None,
         compressor_speed_entity: str | None = None,
         compressor_target_speed_entity: str | None = None,
         dhw_target_temperature_entity: str | None = None,
@@ -394,6 +397,7 @@ class RegistryEngine:
             "source_pump_speed_entity": source_pump_speed_entity,
             "heat_carrier_pump_speed_entity": heat_carrier_pump_speed_entity,
             "compressor_activity_entity": compressor_activity_entity,
+            "heating_active_entity": heating_active_entity,
             "compressor_speed_entity": compressor_speed_entity,
             "compressor_target_speed_entity": compressor_target_speed_entity,
             "dhw_target_temperature_entity": dhw_target_temperature_entity,
@@ -562,7 +566,7 @@ class RegistryEngine:
             )
             if unit not in units and device_class != expected_class and not target_setpoint_valid:
                 issues.append({"severity": "error", "code": "HEAT_PUMP_INPUT_TYPE_MISMATCH", "message": f"{key} must be a compatible {expected_class} entity."})
-        for key in ("compressor_state_entity", "compressor_runtime_entity", "compressor_starts_entity", "operating_mode_entity", "jaz_entity", "source_pump_speed_entity", "heat_carrier_pump_speed_entity", "compressor_activity_entity", "compressor_speed_entity", "compressor_target_speed_entity"):
+        for key in ("compressor_state_entity", "compressor_runtime_entity", "compressor_starts_entity", "operating_mode_entity", "jaz_entity", "source_pump_speed_entity", "heat_carrier_pump_speed_entity", "compressor_activity_entity", "heating_active_entity", "compressor_speed_entity", "compressor_target_speed_entity"):
             entity_id = device.get(key)
             if not entity_id:
                 continue
@@ -668,7 +672,7 @@ class RegistryEngine:
                 "solar_forecast_engine_mode": (
                     (self.data.get("home_settings") or {}).get("solar_forecast_engine_mode")
                     if (self.data.get("home_settings") or {}).get("solar_forecast_engine_mode") in ("legacy", "v2")
-                    else "legacy"
+                    else "v2"
                 ),
             },
             "safety": "No device control.",

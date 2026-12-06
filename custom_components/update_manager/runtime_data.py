@@ -9,6 +9,7 @@ imports from websocket_api, so defining it there would be circular.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TypeAlias
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -16,12 +17,14 @@ from homeassistant.core import HomeAssistant
 from .community_verdict import CommunityVerdictManager
 from .const import DOMAIN
 from .coordinator import UpdateManagerCoordinator
+from .firmware_version_registry import FirmwareVersionManager
 from .github_auth import GitHubAuthManager
 from .install_log import InstallLog
 from .install_manager import InstallManager
 from .my_votes import MyVotesManager
 from .rollout_manager import RolloutManager
 from .staging_skip import StagingSkipManager
+from .voter_stats import VoterStatsManager
 
 
 @dataclass
@@ -34,6 +37,8 @@ class UpdateManagerData:
     community_verdict_manager: CommunityVerdictManager
     github_auth_manager: GitHubAuthManager
     my_votes_manager: MyVotesManager
+    firmware_version_manager: FirmwareVersionManager
+    voter_stats_manager: VoterStatsManager
     # manifest.json's own version (str(Integration.version)), fetched once in
     # __init__.py's async_setup_entry -- device.py's own device_info reads
     # this for the device info page's own "Software version" (sw_version),
@@ -49,7 +54,12 @@ class UpdateManagerData:
     integration_version: str
 
 
-UpdateManagerConfigEntry = ConfigEntry[UpdateManagerData]
+# Explicit TypeAlias, not a bare assignment. Without it, homeassistant
+# not being locally installable (see quality_scale.yaml's own
+# test-coverage comment) means ConfigEntry itself resolves to Any, and
+# mypy won't otherwise treat a subscript of an unresolved base as a real
+# type alias usable in annotations elsewhere.
+UpdateManagerConfigEntry: TypeAlias = ConfigEntry[UpdateManagerData]
 
 
 def get_entry(hass: HomeAssistant) -> UpdateManagerConfigEntry | None:

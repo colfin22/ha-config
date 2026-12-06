@@ -38,8 +38,9 @@ the info handshake carries no capability entry:
   requested entity_id (a pure ``hass.states.get`` in-memory read) plus the list
   of ids with no state, so the server's ``ha_get_state`` serves a 100-entity
   bulk call from one in-process frame instead of up to 100 REST GETs. The body
-  is byte-identical to the REST ``/api/states/<id>`` serialization by
-  construction; the server maps found/missing onto its per-id error contract.
+  is the REST ``/api/states/<id>`` serialization with the live
+  ``last_reported``, which Core's cached one can lag; the server maps
+  found/missing onto its per-id error contract.
 * ``ha_mcp_tools/blueprint_get`` — the full body of one installed blueprint
   (``{metadata, config, yaml}``), which core's ``blueprint/list`` never returns (it
   serves only ``{metadata}``). The path is jailed under
@@ -66,25 +67,32 @@ the info handshake carries no capability entry:
   equivalent of ``config/device_registry/list`` served through the component
   seam, so ``ha_get_device`` list mode need not mix a legacy WS read with the
   component path.
-* ``ha_mcp_tools/entity_enrich`` — the area/floor/labels/aliases join for a set
-  of entity_ids (``{entities: {id: {area, floor, labels, aliases}}}``), computed
-  by the SAME ``_entity_record``/``_RegistryView`` registry join the search path
-  uses (device-inherited area/labels included). Lets ``ha_get_entity`` add the
+* ``ha_mcp_tools/entity_enrich`` — the area/floor/labels/aliases join and the
+  name Core composes for a set of entity_ids (``{entities: {id: {area, floor,
+  labels, aliases, full_name}}}``). The join is the SAME
+  ``_entity_record``/``_RegistryView`` registry join the search path uses
+  (device-inherited area/labels included); ``full_name`` is the composed name
+  the overview serves as ``full_name`` (search's ``name`` falls back to
+  friendly_name where it is None). Lets ``ha_get_entity`` add the
   resolved-name enrichment fields the raw registry entry lacks (it carries
   ``area_id`` / label *ids*, not resolved names) without the caller fanning out
   its own area/floor/label registry reads. Registry-only entities (no state) are
   enriched too — the join keys off the registry, not the state machine.
+* ``ha_mcp_tools/entity_aliases`` — Core's own names for a set of entity_ids
+  (``er.async_get_entity_aliases``), which the statistics listing's query
+  matches.
 * ``ha_mcp_tools/exposure`` — voice-assistant exposure with names/areas attached.
   List mode mirrors core's ``ws_list_exposed_entities`` (``{exposed_entities:
-  {id: {assistant: True}}}`` — byte-identical to ``homeassistant/expose_entity/
+  {id: {assistant: True}}}`` — the same entries as ``homeassistant/expose_entity/
   list``); single-entity mode reads core's module-level
-  ``async_get_entity_settings``. Both add a sibling ``entity_info`` map enriching
-  each id through the same registry join (friendly_name/domain/area/floor/labels),
-  so the server no longer needs a second search + manual correlation to name an
-  exposed entity. Three parity guardrails hold: only ``should_expose``-true
-  assistants are reported (the raw helper is not pre-filtered like the legacy
-  shape); core's ``HomeAssistantError("Unknown entity")`` on a junk id degrades to
-  the not-exposed default (the legacy path never raises on junk); and a missing
+  ``async_get_entity_settings``. Both add a sibling ``entity_info`` map naming
+  each id: area/floor/labels from the same registry join, the composed
+  ``full_name``, ``domain``, and the live friendly_name/state, so the server no
+  longer needs a second search + manual correlation to name an exposed entity.
+  Three parity guardrails hold: only ``should_expose``-true assistants are
+  reported (the raw helper is not pre-filtered like the legacy shape);
+  core's ``HomeAssistantError("Unknown entity")`` on a junk id degrades to the
+  not-exposed default (the legacy path never raises on junk); and a missing
   ``hass.states.get(id)`` omits the live-state fields (friendly_name/state) rather
   than crashing.
 * ``ha_mcp_tools/dashboards`` — Lovelace dashboards read in-process, four modes.
@@ -118,8 +126,9 @@ the info handshake carries no capability entry:
 * ``ha_mcp_tools/automation_config`` — Core's automation validator run on a
   proposed config (``validate``: Core's ``validation_status`` and humanized
   error), Core's trigger/condition descriptions (``describe``), and an
-  automation's registry row, validation repair issue and references
-  (``lookup``). See ``automation_config.py``.
+  automation's or, with ``domain: "script"`` (capability ``script_lookup``), a
+  script's registry row, validation repair issue and references (``lookup``).
+  See ``automation_config.py``.
 * ``ha_mcp_tools/config_references`` — a proposed automation, script or scene
   validated by Core, its references collected by Core's own helpers and
   checked against Core's registries, and each entity target put to Core's
@@ -128,21 +137,69 @@ the info handshake carries no capability entry:
   config or options flow (most helper flows): each form's fields as Core
   serializes a form it shows, and the step that follows it, read from the
   loaded flow handler on every call. A form or next step Core computes from
-  earlier answers is marked, not evaluated. See ``flow_outline.py``.
-* ``ha_mcp_tools/flow_record`` — what a config, options or subentry flow in
-  progress was started for (its handler, source and entry anchors), read from
-  the flow manager that holds it. Core's flow endpoints do not report it, and
-  the server binds a ``flow_id`` it did not open itself (it restarted) to a
+  earlier answers is marked, not evaluated. On Home Assistant 2026.12 each
+  declared form's fields carry Core's labels and help text, from Core's flow
+  formatter. See ``flow_outline.py``.
+* ``ha_mcp_tools/flow_format`` — a flow step as Home Assistant 2026.12's
+  ``llm.flow.format_result`` formats it (titles, field labels and help, errors,
+  menu labels, progress, create-entry and abort texts), with the translations
+  Core's own config and repairs tools use.
+  See ``flow_format.py``.
+* ``ha_mcp_tools/flow_record`` — what a config, options, subentry or Repairs
+  fix flow in progress was started for (its handler, source, entry and issue
+  anchors), read from the flow manager that holds it. Core's flow endpoints
+  do not report it, and the server binds a ``flow_id`` it did not open itself
+  (it restarted, or Core opened the flow, as it opens a reauth flow) to a
   call's target with it. See ``flow_record.py``.
+* ``ha_mcp_tools/update_entities`` — every update state, restored ones
+  included, with its integration, the names of its ``UpdateEntityFeature``
+  flags and, for a loaded hassio entity, the kind its Core class gives it,
+  which no state or REST answer carries. See ``update_entities.py``.
+* ``ha_mcp_tools/config_file_items`` — the scripts, scenes and automations
+  whose definition draws on a given config file, from the configuration loaded
+  the way Core loads it. See ``config_file_items.py``.
+* ``ha_mcp_tools/loaded_config`` — the automation or script definition Core
+  has loaded and the file and line its YAML loader read it from, for one
+  defined outside the storage Core's config API edits. See
+  ``loaded_config.py``.
+* ``ha_mcp_tools/recorder_status`` — the recorder's purge settings and oldest
+  state, and whether it records an entity, which Core's API does not serve;
+  with ``wait``, held until the recorder has finished its work. See
+  ``recorder_status.py``.
+* ``ha_mcp_tools/scene_ignored_domains`` — the domains the scene editor leaves
+  out of a picked device's entities, read from the installed frontend build,
+  the only place the list exists. See ``scene_editor.py``.
+* ``ha_mcp_tools/config_keys`` — the top-level keys an automation or script
+  config takes, read from Core's schema for the domain and the blueprint
+  instance fields. See ``config_keys.py``.
+* ``ha_mcp_tools/energy_suggestions`` — the energy, gas and water meters
+  Settings > Energy suggests adding, computed by the installed frontend's own
+  function on Core's statistics, preferences and states and the connected
+  user's dismissals, with its map of the field each slot fills. Read only. See
+  ``energy_suggestions.py``.
+* ``ha_mcp_tools/config_entry_health`` — each config entry's health as the
+  integration health dialog rates it, computed by the installed frontend's own
+  function on the entry, its registry rows and states and the Repairs, system
+  log, flow and setup answers the caller passes. Read only. See
+  ``config_entry_health.py``.
 * ``ha_mcp_tools/logbook_events`` — Core's own logbook query run in-process:
   ``EventProcessor`` with the REST flags (``timestamp=False`` ISO ``when``,
   ``include_entity_name=True``) and the ``logbook/get_events`` filter set
   (``entity_ids`` / ``device_ids`` / ``context_id``), so names, context fields
-  and row shape come from Core itself. The recorder read AND the result
+  and row shape come from Core itself; ``action_calls`` reads Core's action-call
+  view, and ``page`` one bounded recorder page. The recorder read AND the result
   encoding run in the async prep (Core's own approach for this command), so
   the handler sends finished bytes instead of encoding on the event loop; the
   server's ``ha_get_logs`` logbook source prefers this command and keeps
   ``/api/logbook`` + ``logbook/get_events`` as its fallbacks.
+* ``ha_mcp_tools/trace_context`` — Core's live trace store scanned in process
+  for a run whose own context or ``context.parent_id`` matches the requested
+  context, preferring a real run over a not-triggered diagnostic and returning
+  the trace's ``as_extended_dict()`` (the frontend's trace-view/Download shape).
+  The server's ``ha_get_automation_traces`` prefers this command and keeps
+  Core's public ``trace/contexts`` (a run's own context) as its
+  component-absent fallback; a parent context there is a not-found that names
+  this command.
 * ``ha_mcp_tools/search`` (``search_visibility`` capability) — the search command
   additionally accepts a raw ``visibility`` config dict; when present it excludes
   the server's opt-in hidden entities before counts/pagination (the pure
@@ -161,10 +218,15 @@ the info handshake carries no capability entry:
   ``visibility_warnings`` carried by the response so filtering is not silently
   incomplete.
 * ``ha_mcp_tools/server_entry`` — the component locates its OWN server config
-  entry (``entry.data[CONF_ENTRY_TYPE] == server``, the one marker key it reads
-  from ``entry.data``) and returns ``{entry_id, channel, pip_spec}`` (channel /
-  pip_spec from ``entry.options``), so ``ha_dev_manage_server`` need not probe
-  every ``ha_mcp_tools``-domain entry's options-flow schema from the outside.
+  entry (``entry.data[CONF_ENTRY_TYPE] == server``) and returns
+  ``{entry_id, pip_spec, install_pending}`` (pip_spec from ``entry.options``;
+  install_pending, gated by ``server_entry_install_pending``, compares the spec
+  bring-up resolves with the one the component recorded after its last
+  completed, non-deferred package step, ``_server_entry_prep``), so
+  ``ha_dev_manage_server`` need not probe every ``ha_mcp_tools``-domain entry's
+  options-flow schema from the outside. The type marker and that record are
+  the two ``entry.data`` keys this package reads, the data-minimization
+  exception: neither is returned, install_pending is only a boolean or null.
 * ``ha_mcp_tools/server_entry_update`` — the WRITE counterpart of ``server_entry``:
   applies a ``channel`` / ``pip_spec`` delta to the server entry via
   ``hass.config_entries.async_update_entry`` DIRECTLY (what core's finish-flow
@@ -209,6 +271,11 @@ the info handshake carries no capability entry:
   (``get_caller_token`` → arbitrary config-dir file/YAML writes). A confirmation
   timeout is reported as ``partial`` (``success`` still holds); a failure BEFORE
   the dispatch raises, a failure AFTER it does not (the call already landed).
+  A call asking for a response also returns ``changed_states``, every state
+  written under the call's context (Core's REST call lists the same) followed
+  by each target's state that is none of them, and a response Core rejects after the service ran comes back as ``response_error``.
+  A ``HomeAssistantError`` such a call raises comes back as ``service_error``
+  (``translation_key``, ``message``): it may have run.
 * ``ha_mcp_tools/bulk_call_service`` — the BATCH write capability (D5a). One frame
   runs the D1 ``ha_mcp_tools`` domain block for EVERY operation FIRST, before any
   dispatch or listener: a batch is fail-closed — one refused op raises the whole
@@ -252,29 +319,33 @@ the info handshake carries no capability entry:
   live objects the health path reads: ``config_entries`` (identity fields only —
   no options/subentries), ``issues`` (the ``_overview_repairs`` slice),
   ``entities`` (the ``registry_lookup`` row shape), ``states``
-  (``State.as_dict()``). ``include_*`` flags gate each section. Reading them in a
+  (``State.as_dict()`` with the live ``last_reported``). ``include_*`` flags gate each section. Reading them in a
   single frame kills the 3x ``config_entries/get`` TOCTOU the server had.
 * ``ha_mcp_tools/entity_lookup`` — registry entries whose ``unique_id`` matches
   (optionally narrowed by ``domain`` / ``platform``), returned as
   ``{matches: [{entity_id, unique_id, platform, domain, config_entry_id,
-  categories, disabled_by, hidden_by}]}``. Multiple matches across platforms are
-  all returned; the server picks. The in-process read is authoritative
+  categories, disabled_by, hidden_by, loaded}]}``, ``loaded`` whether the
+  domain's entity component holds the entity (flag ``entity_lookup_loaded``).
+  Multiple matches across platforms are all returned; the server picks. The in-process read is authoritative
   immediately (no registry-write settle retry).
 * ``ha_mcp_tools/registries`` — the area / floor / label / category registries as
-  the FULL-FIELD ``config/<x>_registry/list`` shapes (byte-compatible with the
-  legacy WS list responses; timestamps as ``created_at`` / ``modified_at``
-  floats via ``.timestamp()``). Only the requested ``registries`` keys are
-  present; ``category`` REQUIRES a non-empty ``category_scopes`` (categories are
+  the rows Core's ``config/<x>_registry/list`` sends (Core's own serializers,
+  so a field Core adds is listed without a change here). Only the requested
+  ``registries`` keys are present; ``category`` REQUIRES a non-empty ``category_scopes`` (categories are
   scoped) — a ``category`` request without one raises ``HomeAssistantError``
   rather than silently serving ``{}``. ``category_registry`` is imported
   function-locally (not needed at module top).
+* ``ha_mcp_tools/registry_fields`` — the fields Core's commands take for a
+  registry, and how Core keeps the fields of one of its entries (see
+  ``registries._do_registry_fields``).
 
 ``ha_mcp_tools/config_get`` was withdrawn before release: it served an entity's
 ``raw_config``, whose freshness lags the config file between a write and the next
 completed reload (no version marker distinguishes a fresh body from a stale one),
 so a get racing a reload returned a pre-edit body. ``ha_config_get_{automation,
 script}`` stay on the legacy REST path (which reads the fresh config file);
-scenes were already legacy-only. A file-reading redesign may return (issue #1813).
+scenes were already legacy-only. YAML source support is planned for the dedicated
+get tools (issue #2632).
 
 Design notes that are load-bearing:
 
@@ -284,12 +355,11 @@ Design notes that are load-bearing:
   manifest version is reported for display only.
 * **Data minimization.** Flow-helper indexing reads ``ConfigEntry.options`` /
   ``title`` only — **never** ``ConfigEntry.data`` (integration credentials).
-* **YAML config bodies are never emitted.** automation/script/scene bodies are
-  indexed for *matching*, but a matched item's ``config`` body is returned only
-  when it is storage/editor-backed AND ``include_config`` is set. YAML-loaded
-  items return identity/metadata only (their ``raw_config`` may carry resolved
-  ``!secret`` plaintext). Body emission for YAML belongs to a future file-based
-  tool.
+* **Search result bodies come from saved editor definitions.** Search matches
+  automations, scripts and scenes against their loaded configuration. When
+  requested, automation and script bodies come from the editor file with YAML
+  tags preserved. A package match directs callers to ``ha_config_get_yaml``
+  for the source. Scenes return metadata only.
 * **Resolved secrets are scrubbed from the match corpus.** Because YAML bodies
   (and flow-helper options) can hold ``!secret`` values resolved to plaintext,
   a body leaf that exactly equals a ``secrets.yaml`` value is dropped before
@@ -314,7 +384,7 @@ code lives in the submodules:
 * ``registry``, ``secrets``, ``assist`` and ``flow_domains``: shared registry, secret-scrub, Assist exposure and flow-helper domain helpers.
 * ``search``, ``search_config``, ``search_score`` and ``visibility``: ``ha_mcp_tools/search``.
 * ``overview``, ``services``, ``lookups``, ``config_entries``, ``registries``,
-  ``dashboards`` and ``logbook``: the read commands.
+  ``dashboards``, ``logbook`` and ``trace_context``: the read commands.
 * ``system``: ``info``, ``system_snapshot``, ``server_entry``, ``server_entry_update`` and ``template_diagnose``.
 * ``call_service`` and ``bulk``: the write commands.
 * ``oauth_callbacks``: read and replace the none-mode OAuth callback allowlist.
@@ -339,14 +409,31 @@ from homeassistant.helpers import entity_registry as er
 
 from .. import (
     automation_config,
+    config_entry_health,
+    config_file_items,
+    config_keys,
     config_references,
     core_contract,
+    core_log_records,
+    core_log_window,
     dashboard_cards_ws,
+    energy_suggestions,
     entity_restore,
+    fault_log,
+    flow_format,
     flow_outline,
     flow_record,
     helper_collections,
+    history_page,
+    loaded_config,
+    log_time_window,
+    recorder_status,
+    registry_name_search,
+    scene_editor,
+    supervisor_log,
+    system_log_entries,
     todo_items,
+    update_entities,
 )
 from .bulk import _bulk_call_service_prep, _do_bulk_call_service
 from .call_event import _do_call_event
@@ -363,16 +450,17 @@ from .logbook import _do_logbook_events, _logbook_events_prep
 from .lookups import (
     _blueprint_get_prep,
     _do_blueprint_get,
-    _do_device_get,
     _do_device_list,
+    _do_entity_aliases,
     _do_entity_enrich,
     _do_entity_lookup,
     _do_exposure,
     _do_registry_lookup,
+    do_device_get,
 )
 from .oauth_callbacks import command_specs as _oauth_callback_specs
-from .overview import _do_helpers_list, _do_overview, _do_states, _helpers_list_prep
-from .registries import _do_registries
+from .overview import _do_overview, _do_states, _helpers_list_prep, do_helpers_list
+from .registries import _do_registries, _do_registry_fields
 from .schemas import (
     _blueprint_get_schema,
     _bulk_call_service_schema,
@@ -383,6 +471,7 @@ from .schemas import (
     _dashboards_schema,
     _device_get_schema,
     _device_list_schema,
+    _entity_aliases_schema,
     _entity_enrich_schema,
     _entity_lookup_schema,
     _exposure_schema,
@@ -392,6 +481,7 @@ from .schemas import (
     _overview_schema,
     _reference_data_schema,
     _registries_schema,
+    _registry_fields_schema,
     _registry_lookup_schema,
     _search_schema,
     _server_entry_schema,
@@ -400,19 +490,22 @@ from .schemas import (
     _states_schema,
     _system_snapshot_schema,
     _template_diagnose_schema,
+    _trace_context_schema,
 )
 from .seam import PreSerializedResult
-from .search import _do_search, _search_prep
+from .search import _search_prep, do_search
 from .services import _do_reference_data, _do_services_list, _services_list_prep
 from .system import (
-    _do_info,
     _do_server_entry,
     _do_server_entry_update,
     _do_system_snapshot,
     _do_template_diagnose,
+    _server_entry_prep,
     _server_entry_update_prep,
     _template_diagnose_prep,
+    do_info,
 )
+from .trace_context import _do_trace_context, _trace_context_prep
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -454,6 +547,7 @@ def async_register_commands(hass: HomeAssistant) -> None:
     """
     for schema, do_fn, prep in _command_specs():
         websocket_api.async_register_command(hass, _build_handler(schema, do_fn, prep))
+    loaded_config.async_follow_loads(hass)
     _LOGGER.debug(
         "Registered ha_mcp_tools WS commands: schema_version=%s capabilities=%s",
         SCHEMA_VERSION,
@@ -471,21 +565,23 @@ def _command_specs() -> list[tuple[dict[Any, Any], Any, Any]]:
     ``_do_*`` function a pure, synchronous in-memory read.
     """
     return [
-        (_info_schema(), lambda hass, msg: _do_info(hass), None),
-        (_search_schema(), _do_search, _search_prep),
+        (_info_schema(), lambda hass, msg: do_info(hass), None),
+        (_search_schema(), do_search, _search_prep),
         (_overview_schema(), _do_overview, None),
-        (_helpers_list_schema(), _do_helpers_list, _helpers_list_prep),
+        (_helpers_list_schema(), do_helpers_list, _helpers_list_prep),
         (_states_schema(), _do_states, None),
         (_blueprint_get_schema(), _do_blueprint_get, _blueprint_get_prep),
-        (_device_get_schema(), _do_device_get, None),
+        (_device_get_schema(), do_device_get, None),
         (_device_list_schema(), _do_device_list, None),
         (_entity_enrich_schema(), _do_entity_enrich, None),
+        (_entity_aliases_schema(), _do_entity_aliases, None),
         (_exposure_schema(), _do_exposure, None),
         (_config_entries_schema(), _do_config_entries, _config_entries_prep),
         (_registry_lookup_schema(), _do_registry_lookup, None),
         (_system_snapshot_schema(), _do_system_snapshot, None),
         (_entity_lookup_schema(), _do_entity_lookup, None),
         (_registries_schema(), _do_registries, None),
+        (_registry_fields_schema(), _do_registry_fields, None),
         (_dashboards_schema(), _do_dashboards, _dashboards_prep),
         (_dashboard_edit_schema(), _do_dashboard_edit, _dashboard_edit_prep),
         (_services_list_schema(), _do_services_list, _services_list_prep),
@@ -494,7 +590,10 @@ def _command_specs() -> list[tuple[dict[Any, Any], Any, Any]]:
         # the live process: the recorder read lives in the async prep, the
         # pure formatter only wraps the rows.
         (_logbook_events_schema(), _do_logbook_events, _logbook_events_prep),
-        (_server_entry_schema(), _do_server_entry, None),
+        # Core's live trace store: one in-process pass matches a run's own
+        # context or a triggering parent context across every stored item.
+        (_trace_context_schema(), _do_trace_context, _trace_context_prep),
+        (_server_entry_schema(), _do_server_entry, _server_entry_prep),
         # The WRITE counterpart of server_entry: the deferred ``async_update_entry``
         # scheduling is inherently async, so it lives in ``_server_entry_update_prep``
         # and ``_do_server_entry_update`` is a pure formatter (same seam as the
@@ -524,12 +623,29 @@ def _command_specs() -> list[tuple[dict[Any, Any], Any, Any]]:
         *entity_restore.command_specs(vol, er),
         *core_contract.command_specs(vol),
         *todo_items.command_specs(vol),
+        *update_entities.command_specs(vol),
         *flow_record.command_specs(vol),
+        *flow_format.command_specs(vol),
         *flow_outline.command_specs(vol),
+        *scene_editor.command_specs(vol),
+        *config_keys.command_specs(vol),
+        *energy_suggestions.command_specs(vol),
+        *config_entry_health.command_specs(vol),
         *automation_config.command_specs(vol),
         *config_references.command_specs(vol),
+        *config_file_items.command_specs(vol),
+        *loaded_config.command_specs(vol),
+        *recorder_status.command_specs(vol),
+        *registry_name_search.command_specs(),
         *dashboard_cards_ws.command_specs(vol),
         *_oauth_callback_specs(),
+        *history_page.command_specs(vol),
+        *fault_log.command_specs(vol),
+        *system_log_entries.command_specs(vol),
+        *core_log_window.command_specs(vol),
+        *core_log_records.command_specs(vol),
+        *supervisor_log.command_specs(vol),
+        *log_time_window.command_specs(vol),
     ]
 
 

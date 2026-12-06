@@ -10,8 +10,9 @@
           "Household",
           "Energy",
           "Security",
-          "Music Assistant",
+          "Weather",
           "---",
+          "Music Assistant",
           "AudioMuse",
           "Night sky",
           "dashboard-map",
@@ -26,8 +27,9 @@
           "Household",
           "Energy",
           "Security",
-          "Music Assistant",
+          "Weather",
           "---",
+          "Music Assistant",
           "AudioMuse",
           "Night sky",
           "dashboard-map",
@@ -50,20 +52,6 @@
                 {
                   "type": "custom:home-v2-card",
                   "dashboard": "house-map"
-                },
-                {
-                  "type": "conditional",
-                  "conditions": [
-                    {
-                      "condition": "numeric_state",
-                      "entity": "sensor.airtrail_10_0_0_221_3000_upcoming_flights",
-                      "above": 0
-                    }
-                  ],
-                  "card": {
-                    "type": "custom:airtrail-card",
-                    "color": "#4269D0"
-                  }
                 },
                 {
                   "type": "custom:away-card"

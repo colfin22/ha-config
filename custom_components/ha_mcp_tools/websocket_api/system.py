@@ -13,6 +13,7 @@ from .. import template_diagnose
 from ..const import (
     COMPONENT_VERSION,
     CONF_ENTRY_TYPE,
+    DATA_LAST_PIP_SPEC,
     DATA_WEBHOOK,
     DEFAULT_PIP_SPEC,
     DOMAIN,
@@ -22,6 +23,7 @@ from ..const import (
     OPT_WEBHOOK_AUTH,
     WEBHOOK_AUTH_NONE,
 )
+from ..spec_dist import async_effective_pip_spec
 from .constants import (
     CAPABILITIES,
     LIMITS,
@@ -70,21 +72,14 @@ def _do_template_diagnose(
 # =============================================================================
 # ha_mcp_tools/info
 # =============================================================================
-def _do_info(hass: HomeAssistant | None = None) -> dict[str, Any]:
+def do_info(hass: HomeAssistant | None = None) -> dict[str, Any]:
     """Return the handshake payload.
 
-    ``timezone`` (``hass.config.time_zone``) and ``tools_services`` (whether
-    the tools entry's HA services are registered) are additive fields consumers
-    detect by presence — they carry NO capability entry and do NOT bump
+    ``timezone`` (``hass.config.time_zone``) is an additive field consumers
+    detect by presence — it carries NO capability entry and does NOT bump
     ``schema_version``. ``hass`` is optional (defaulting to ``None`` so a direct
-    ``_do_info()`` still works for callers that only need the static handshake);
-    when absent, they and ``webhook_auth`` degrade to ``None``.
-
-    ``tools_services`` exists because 2.1.0 registers this command surface from
-    BOTH entry types (#2289): ``info`` answering no longer implies the tools
-    entry — and its filesystem/YAML services — are present (#2292). The server's
-    filesystem/YAML gate reads this field to keep raising its actionable
-    "tools entry not set up" error on server-entry-only installs.
+    ``do_info()`` still works for callers that only need the static handshake);
+    when absent, it and ``webhook_auth`` degrade to ``None``.
 
     ``webhook_auth`` (#2584) is the server entry's webhook auth mode, shown by
     ``ha_report_issue``; same additive contract.
@@ -95,7 +90,6 @@ def _do_info(hass: HomeAssistant | None = None) -> dict[str, Any]:
         "capabilities": list(CAPABILITIES),
         "limits": dict(LIMITS),
         "timezone": _config_time_zone(hass),
-        "tools_services": _tools_services_loaded(hass),
         "webhook_auth": _server_webhook_auth(hass),
     }
 
@@ -105,23 +99,6 @@ def _config_time_zone(hass: HomeAssistant | None) -> str | None:
     config = getattr(hass, "config", None)
     tz = getattr(config, "time_zone", None)
     return tz if isinstance(tz, str) and tz else None
-
-
-def _tools_services_loaded(hass: HomeAssistant | None) -> bool | None:
-    """True when the tools entry's filesystem/YAML HA services are registered.
-
-    Probes the service registry itself (``read_file`` — one of the services
-    ``_async_setup_tools_entry`` registers and its unload removes) rather than
-    the config-entry list, so the answer tracks what a caller can actually
-    invoke. ``None`` when ``hass`` is absent (the direct ``_do_info()`` call);
-    the WS handler always passes ``hass``, so the wire value is a bool.
-    """
-    services = getattr(hass, "services", None)
-    if services is None:
-        return None
-    # Literal matches SERVICE_READ_FILE in __init__.py (importing it here would
-    # be circular).
-    return bool(services.has_service(DOMAIN, "read_file"))
 
 
 def _server_webhook_auth(hass: HomeAssistant | None) -> str | None:
@@ -171,7 +148,7 @@ def _do_system_snapshot(hass: HomeAssistant, params: dict[str, Any]) -> dict[str
       scrub here).
     * ``issues`` — the ``_overview_repairs`` slice, reused verbatim.
     * ``entities`` — the ``registry_lookup`` row shape (``as_partial_dict``).
-    * ``states`` — ``State.as_dict()`` per state (REST-parity bodies).
+    * ``states`` — ``State.as_dict()`` per state, with the live ``last_reported``.
     """
     view = _resolve_registries(hass)
     result: dict[str, Any] = {}
@@ -211,7 +188,7 @@ def _config_entry_identity_row(entry: Any) -> dict[str, Any]:
 
 
 def _snapshot_states(hass: HomeAssistant) -> list[dict[str, Any]]:
-    """Every live state as ``State.as_dict()`` (REST-parity body, unmodified)."""
+    """Every live state as ``State.as_dict()``, with the live ``last_reported``."""
     out: list[dict[str, Any]] = []
     for state in _iter_states(hass):
         if not getattr(state, "entity_id", None):
@@ -240,11 +217,11 @@ def _find_server_config_entry(hass: HomeAssistant) -> Any | None:
     """Return the component's OWN server config entry, or ``None`` if absent.
 
     Picks the single ``DOMAIN`` entry stamped with
-    ``entry.data[CONF_ENTRY_TYPE] == ENTRY_TYPE_SERVER`` (the one ``entry.data``
-    key the component reads — the documented data-minimization exception). Shared
-    by the ``server_entry`` READ cap (:func:`_do_server_entry`) and the
-    ``server_entry_update`` WRITE cap (:func:`_server_entry_update_prep`), so both
-    discriminate the entry identically.
+    ``entry.data[CONF_ENTRY_TYPE] == ENTRY_TYPE_SERVER`` (one of the two
+    ``entry.data`` keys this package reads, the data-minimization exception
+    documented under ``server_entry`` in the package docstring;
+    :func:`_server_entry_prep` reads the other). Shared by every server-entry
+    reader in this package, so all discriminate the entry identically.
     """
     for entry in _iter_config_entries(hass):
         if getattr(entry, "domain", None) != DOMAIN:
@@ -255,23 +232,52 @@ def _find_server_config_entry(hass: HomeAssistant) -> Any | None:
     return None
 
 
-def _do_server_entry(hass: HomeAssistant, params: dict[str, Any]) -> dict[str, Any]:
+async def _server_entry_prep(
+    hass: HomeAssistant, msg: dict[str, Any]
+) -> dict[str, Any]:
+    """Whether the server entry's configured spec is still to be installed.
+
+    Compares the spec bring-up resolves now (the override, else the manifest
+    pin, read async, else bare ``ha-mcp``) with the one the component
+    recorded after its last completed package step
+    (``entry.data[DATA_LAST_PIP_SPEC]``, its own bookkeeping, reported only
+    as this boolean). True while a changed spec
+    waits for its install, after a deferred or failed install of it, and
+    before the entry's first bring-up (also while its access is off). It
+    compares spec strings, so a reinstall of an unchanged spec (a URL spec,
+    which reinstalls on every bring-up, or a requested repair) that is
+    deferred or fails still reads False. ``None`` when there is no server
+    entry, or when Home Assistant runs with ``skip_pip``, where the component
+    installs nothing and records nothing.
+    """
+    entry = _find_server_config_entry(hass)
+    if entry is None or hass.config.skip_pip:
+        return {"install_pending": None}
+    spec = await async_effective_pip_spec(hass, entry.options)
+    return {"install_pending": spec != entry.data.get(DATA_LAST_PIP_SPEC)}
+
+
+def _do_server_entry(
+    hass: HomeAssistant, params: dict[str, Any], *, install_pending: bool | None
+) -> dict[str, Any]:
     """Locate the component's OWN server config entry and return its identity.
 
     Discriminates the server-type entry via :func:`_find_server_config_entry`
     (the ``entry.data[CONF_ENTRY_TYPE] == ENTRY_TYPE_SERVER`` marker). ``pip_spec``
     comes from ``entry.options`` (``None`` when absent); ``entry_id`` is ``None``
-    when no server entry exists. The retired ``channel`` option is not reported:
+    when no server entry exists. ``install_pending`` comes from
+    :func:`_server_entry_prep`. The retired ``channel`` option is not reported:
     an entry saved before paired releases may still carry it, but nothing reads it.
     """
     entry = _find_server_config_entry(hass)
     if entry is None:
-        return {"entry_id": None, "pip_spec": None}
+        return {"entry_id": None, "pip_spec": None, "install_pending": None}
     options = getattr(entry, "options", None)
     opts = options if isinstance(options, Mapping) else {}
     return {
         "entry_id": getattr(entry, "entry_id", None),
         "pip_spec": opts.get(OPT_PIP_SPEC),
+        "install_pending": install_pending,
     }
 
 
@@ -313,7 +319,8 @@ async def _server_entry_update_prep(
        its legacy options-flow submit.
     2. Require ``pip_spec``. ``channel`` is still accepted (servers before the
        paired-release change send it) but ignored: each component release pins
-       its server, and development builds come from HACS's Pre-release switch.
+       its server, and development builds come from the Marketplace's
+       Pre-release switch.
        A frame carrying ONLY ``channel`` is refused with that explanation.
     3. Snapshot the ``delta`` (the provided fields, keyed by the OPT_* option keys)
        and the CURRENT ``entry.options`` — used ONLY for the no-op check and the
@@ -360,8 +367,7 @@ async def _server_entry_update_prep(
             "server_entry_update needs pip_spec. The release channel can no "
             "longer be chosen here: each HA-MCP component release installs the "
             "server it was released with, and development builds come from "
-            "this repository's Pre-release switch in HACS, or its Pre-release "
-            "entity in the Marketplace (Home Assistant 2026.11+)."
+            "this repository's Pre-release switch in the Marketplace."
         )
 
     options = getattr(entry, "options", None)

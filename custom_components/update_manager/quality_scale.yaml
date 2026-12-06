@@ -127,13 +127,21 @@ rules:
       not a network device of its own.
   docs-data-update: done
   docs-examples:
-    status: todo
+    status: done
     comment: >-
-      Removed 2026-07-29 for conciseness: a switch.turn_off/state-trigger
-      example for the master pause switch and summary sensor. Easy to add
-      back if ever wanted, both entities are plain, automatable HA entities
-      with nothing special about them. The Wiki's "Automating Update Manager"
-      page does already cover the update_manager_announced event example.
+      This rule's own real text (contributors.home-assistant.io, verified
+      2026-11-09) is written for a core integration's own page on
+      home-assistant.io, which a HACS-distributed custom integration like
+      this one never has at all -- "a handful" of YAML automation examples
+      somewhere discoverable, not necessarily that one specific place. The Wiki's
+      "Automating Update Manager" page (linked from the README) already
+      gives four: scheduled auto-install, something gets installed, an
+      install fails, and something needs a manual install -- the reasonable
+      equivalent for a project with no home-assistant.io page of its own.
+      A switch.turn_off/state-trigger example for the master pause switch
+      and summary sensor was removed from the README itself 2026-07-29 for
+      conciseness; easy to add back if ever wanted, both entities are plain,
+      automatable HA entities with nothing special about them.
   docs-known-limitations:
     status: done
     comment: Moved from the README to the Wiki's own "Known limitations" page, 2026-11-04.
@@ -196,8 +204,12 @@ rules:
       straight through Home Assistant's own async aiohttp client.
   inject-websession: done
   strict-typing:
-    status: todo
+    status: done
     comment: >-
-      Type hints are used pervasively (from __future__ import annotations, typed
-      signatures throughout) but there's no py.typed marker or enforced mypy
-      config yet.
+      py.typed marker added, plus a root mypy.ini (python_version matching
+      HA's own real requirement, ignore_missing_imports since homeassistant
+      itself can't be installed locally, see test-coverage above for the
+      same limitation). 36 real findings fixed 2026-11-09 (mostly genuine
+      Optional-handling gaps mypy caught for real, a couple of real
+      follow-through bugs from the same evening's own earlier work), `mypy
+      custom_components/update_manager/` now a clean run.

@@ -23,6 +23,12 @@ pipeline. Mirrors every step, in the same order:
   2. Falls back to the GitHub-compiled range whenever step 1 has nothing
      (async_fetch_github_release_notes, already shared with
      websocket_api.py's own dialog-facing handler).
+  2b. Still empty after that, one last lookup/range-compile against
+      zigpy-ota's own native OTA index (zigbee_ota_release_notes.py, a
+      port of the dialog's own final fallback call to
+      update_manager/zigbee_ota_release_notes; see that module's own
+      docstring for the matching rule, not gated on entity/integration
+      type).
   3. Trims whichever of the two actually produced something down to just
      this jump (changelog_trim.py, a port of _trimChangelogToVersion).
   4. Chases exactly one embedded external upstream release reference, if
@@ -39,25 +45,40 @@ pipeline. Mirrors every step, in the same order:
      GitHub releases tag link, same as withCoreAnnouncement.
 An automation gets the identical text (and link) a person would see there,
 not a separately-maintained approximation of it.
+
+Also returns `messages` (_async_release_notes_messages), same reasoning:
+HA Core 2026.12 lets an entity attach its own warning/info/error message
+above its release notes (e.g. "do not unplug the device while updating"),
+which the dialog now shows as its own ha-alert per message (see
+update-manager-panel.js's own _fetchNativeReleaseNotes comment), an
+automation gets those too, translated the same way Core's own (private,
+ported here from its real source) release-notes-messages translation does.
 """
 from __future__ import annotations
 
+from contextlib import suppress
+
 import voluptuous as vol
 from homeassistant.components.update import DATA_COMPONENT, UpdateEntityFeature
+from homeassistant.components.update import DOMAIN as UPDATE_DOMAIN
 from homeassistant.const import ATTR_ENTITY_ID
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.translation import async_get_translations
 
 from .changelog_trim import trim_changelog_to_version
 from .const import ATTR_TO_VERSION, DOMAIN, SERVICE_CANCEL_SCHEDULED_INSTALL, SERVICE_GET_RELEASE_NOTES
 from .coordinator import home_assistant_component_for_entity
-from .embedded_upstream_release import find_embedded_upstream_release
+from .embedded_upstream_release import find_embedded_upstream_release, find_self_reference_repo
 from .github_release_notes import parse_release_url
 from .release_notes_decoration import decorate_release_notes
 from .runtime_data import UpdateManagerData
 from .runtime_data import get_data as _get_data
 from .websocket_api import async_fetch_core_announcement, async_fetch_github_release_notes
+from .zigbee import device_for_entity
+from .zigbee_ota_index import async_get_zigbee_ota_index
+from .zigbee_ota_release_notes import find_zigbee_ota_release_notes, parse_zigbee_ota_version
 
 _SERVICE_SCHEMA = vol.Schema(
     {
@@ -144,6 +165,79 @@ def async_setup_services(hass: HomeAssistant) -> None:
         except Exception:  # noqa: BLE001
             return None
 
+    async def _async_release_notes_messages(entity_id: str) -> list[dict[str, str]]:
+        """Mirrors update-manager-panel.js's own appendReleaseNotesSection
+        (its own messages param, see _fetchNativeReleaseNotes's own
+        comment for the HA 2026.12 feature this exists for at all): the
+        same per-message warning/info/error that would show as its own
+        ha-alert in the dialog, now also in this service's own response,
+        same "exact match, not an approximation" reasoning as every other
+        piece of this pipeline.
+
+        A faithful port of homeassistant.components.update's own (private,
+        never exported, confirmed against its real dev-branch source)
+        _async_translate_release_notes_messages, built entirely out of its
+        own public pieces (UpdateReleaseNotesMessage/Severity,
+        async_get_translations, entity.release_notes_messages/has_update),
+        nothing here reaches into anything actually private, that
+        function just never got re-exported as a reusable one of its own.
+        Same supports_release_notes gate as _async_main_notes above (this
+        feature is never computed at all, Core-side, for an entity without
+        it, see websocket_release_notes's own ERR_NOT_SUPPORTED branch),
+        and the exact same "already installed, or no real update at all"
+        live-entity gate Core's own websocket handler applies, both
+        checked fresh here rather than threaded through from
+        _async_main_notes, which has no reason to know this exists at
+        all."""
+        state = hass.states.get(entity_id)
+        supports_release_notes = bool(state) and bool(
+            (state.attributes.get("supported_features") or 0) & UpdateEntityFeature.RELEASE_NOTES
+        )
+        if not supports_release_notes:
+            return []
+        entity = hass.data.get(DATA_COMPONENT)
+        entity = entity.get_entity(entity_id) if entity else None
+        if entity is None or entity.available is False:
+            return []
+        if entity.latest_version == entity.installed_version or not entity.has_update:
+            return []
+        # getattr, not a plain attribute read: release_notes_messages is
+        # itself only a real UpdateEntity property since HA Core 2026.12
+        # (see this method's own docstring), so an older Core's real entity
+        # object has no such attribute at all, confirmed live, 2026-11-27
+        # ("'RepositoryUpdateEntity' object has no attribute
+        # 'release_notes_messages'"), not merely an always-empty one. Falls
+        # through to the exact same "nothing to show" path below either way.
+        messages = getattr(entity, "release_notes_messages", None)
+        if not messages:
+            return []
+        language = hass.config.language
+        entity_component_translations = await async_get_translations(hass, language, "entity_component", {UPDATE_DOMAIN})
+        entity_translations = await async_get_translations(
+            hass,
+            language,
+            "entity",
+            {message.translation_domain for message in messages if message.translation_domain != UPDATE_DOMAIN},
+        )
+        translated_messages: list[dict[str, str]] = []
+        for message in messages:
+            if message.translation_domain == UPDATE_DOMAIN:
+                translation = entity_component_translations.get(
+                    f"component.update.entity_component.release_notes_messages.{message.translation_key}"
+                )
+            else:
+                translation = entity_translations.get(
+                    f"component.{message.translation_domain}.entity.update."
+                    f"release_notes_messages.{message.translation_key}"
+                )
+            if translation is None:
+                continue
+            if message.translation_placeholders is not None:
+                with suppress(KeyError):
+                    translation = translation.format(**message.translation_placeholders)
+            translated_messages.append({"severity": message.severity, "message": translation})
+        return translated_messages
+
     async def _async_with_upstream_addendum(
         notes: str | None,
         own_owner: str | None,
@@ -183,6 +277,29 @@ def async_setup_services(hass: HomeAssistant) -> None:
         upstream_notes = decorate_release_notes(upstream_notes, found.owner, found.repo)
         return f"{notes}\n\n---\n\n**{found.owner}/{found.repo}'s own release notes:**\n\n{upstream_notes}"
 
+    async def _async_zigbee_ota_fallback(entity_id: str, from_version: str | None, to_version: str | None) -> str | None:
+        """Mirrors update-manager-panel.js's own final release-notes
+        fallback call (update_manager/zigbee_ota_release_notes) -- matched
+        against zigpy-ota's own native OTA index. See that websocket
+        handler's own docstring, and zigbee_ota_release_notes.py's own
+        module docstring, for the full reasoning (including why this is
+        deliberately not gated on entity/integration type, and how a
+        from_version/to_version range gets compiled). None for anything
+        that isn't a genuine, unambiguous match, same graceful "nothing to
+        add" treatment as every other fallback in this pipeline."""
+        device = device_for_entity(hass, entity_id)
+        if device is None:
+            return None
+        index = await async_get_zigbee_ota_index(hass)
+        match = find_zigbee_ota_release_notes(
+            index,
+            device.manufacturer,
+            device.model_id,
+            parse_zigbee_ota_version(from_version),
+            parse_zigbee_ota_version(to_version),
+        )
+        return match.release_notes if match else None
+
     async def _async_get_release_notes(call: ServiceCall) -> ServiceResponse:
         data = _data_or_raise()
         entity_id = call.data[ATTR_ENTITY_ID]
@@ -209,6 +326,12 @@ def async_setup_services(hass: HomeAssistant) -> None:
         owner: str | None = None
         repo: str | None = None
         corrected_url: str | None = None
+        # Explicitly declared here too, same reasoning as owner/repo/
+        # corrected_url above: without it, mypy infers notes' own type
+        # from wherever it's first assigned below (the if-branch's own
+        # narrowed str), not the wider str | None both branches, and the
+        # rest of this function, actually need.
+        notes: str | None = None
         main_notes = await _async_main_notes(entity_id)
         if main_notes:
             notes = main_notes
@@ -221,7 +344,9 @@ def async_setup_services(hass: HomeAssistant) -> None:
             # text a person would see there, not a separately-maintained
             # copy of that logic.
             result = await async_fetch_github_release_notes(hass, release_url, access_token, from_version, to_version)
-            notes, owner, repo, corrected_url = (None, None, None, None) if result is None else result
+            owner, repo, notes, corrected_url = (None, None, None, None) if result is None else result
+            if not notes:
+                notes = await _async_zigbee_ota_fallback(entity_id, from_version, to_version)
 
         # Trim -> chase an embedded upstream release -> decorate, same
         # order and same "operates on the undecorated, already-trimmed
@@ -229,7 +354,14 @@ def async_setup_services(hass: HomeAssistant) -> None:
         # function's own docstring.
         notes = trim_changelog_to_version(notes, from_version, to_version)
         notes = await _async_with_upstream_addendum(notes, own_owner, own_repo, from_version, to_version, access_token)
-        notes = decorate_release_notes(notes, own_owner, own_repo)
+        # find_self_reference_repo only as a fallback, own_owner/own_repo
+        # above (from release_url) always preferred when they resolve --
+        # see that function's own docstring for why (a Supervisor add-on's
+        # own update entity never sets release_url at all).
+        decorate_owner, decorate_repo = (own_owner, own_repo) if own_owner and own_repo else (
+            find_self_reference_repo(notes, from_version) or (None, None)
+        )
+        notes = decorate_release_notes(notes, decorate_owner, decorate_repo)
 
         # For Home Assistant Core specifically, the real blog announcement
         # link takes over from the plain GitHub releases tag link, same as
@@ -248,6 +380,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
 
         return {
             "notes": notes,
+            "messages": await _async_release_notes_messages(entity_id),
             "owner": owner,
             "repo": repo,
             "release_url": final_release_url,

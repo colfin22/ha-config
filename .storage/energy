@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "minor_version": 3,
+  "minor_version": 5,
   "key": "energy",
   "data": {
     "energy_sources": [
@@ -31,7 +31,6 @@
         "number_energy_price": null,
         "entity_energy_price_export": null,
         "number_energy_price_export": 0.19,
-        "cost_adjustment_day": 0.0,
         "power_config": {
           "stat_rate": "sensor.solis_meter_active_power"
         },
@@ -51,8 +50,7 @@
         "entity_energy_price": null,
         "number_energy_price": null,
         "entity_energy_price_export": null,
-        "number_energy_price_export": null,
-        "cost_adjustment_day": 0.0
+        "number_energy_price_export": null
       }
     ],
     "device_consumption": [
@@ -85,6 +83,7 @@
         "stat_rate": "sensor.attic_network_stack_socket_power"
       }
     ],
-    "device_consumption_water": []
+    "device_consumption_water": [],
+    "device_consumption_gas": []
   }
 }

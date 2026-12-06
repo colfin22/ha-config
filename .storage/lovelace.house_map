@@ -104,7 +104,8 @@
                         "color": "#3C4352",
                         "accent_color": "#3C4352"
                       }
-                    ]
+                    ],
+                    "card_height": "944px"
                   },
                   "grid_options": {
                     "columns": "full"
@@ -1183,19 +1184,27 @@
                   "devices": [
                     {
                       "e": "binary_sensor.colm_pc",
-                      "n": "PC"
+                      "n": "Colm PC"
                     },
                     {
                       "e": "switch.colm_pc_socket",
-                      "n": "PC Socket"
+                      "n": "Colm PC Socket"
                     },
                     {
                       "e": "sensor.colm_pc_socket_power",
-                      "n": "PC Power"
+                      "n": "Colm PC Power"
                     },
                     {
                       "e": "switch.colm_sim_rig_socket",
                       "n": "Sim Rig Socket"
+                    },
+                    {
+                      "e": "sensor.cian_pc_socket_power",
+                      "n": "Cian PC Power"
+                    },
+                    {
+                      "e": "switch.cian_pc_socket",
+                      "n": "Cian PC Socket"
                     }
                   ],
                   "security": [
@@ -1253,19 +1262,27 @@
                   "devices": [
                     {
                       "e": "binary_sensor.colm_pc",
-                      "n": "PC"
+                      "n": "Colm PC"
                     },
                     {
                       "e": "switch.colm_pc_socket",
-                      "n": "PC Socket"
+                      "n": "Colm PC Socket"
                     },
                     {
                       "e": "sensor.colm_pc_socket_power",
-                      "n": "PC Power"
+                      "n": "Colm PC Power"
                     },
                     {
                       "e": "switch.colm_sim_rig_socket",
                       "n": "Sim Rig Socket"
+                    },
+                    {
+                      "e": "sensor.cian_pc_socket_power",
+                      "n": "Cian PC Power"
+                    },
+                    {
+                      "e": "switch.cian_pc_socket",
+                      "n": "Cian PC Socket"
                     }
                   ],
                   "security": [

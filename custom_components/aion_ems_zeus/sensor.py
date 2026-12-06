@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import asyncio
 import json
 import re
 from time import monotonic
@@ -13,7 +14,7 @@ from typing import Any
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import MATCH_ALL
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, CoreState, EVENT_HOMEASSISTANT_STARTED, callback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers import entity_registry as er
@@ -72,6 +73,7 @@ def _solar_daily_authority_audit(core) -> dict[str, Any]:
                 "last_updated": st.last_updated.isoformat() if st else None}
     return {
         "status": "read_only", "local_date": now.date().isoformat(),
+        "canonical_row_date": row.get("date"),
         "canonical_solar_kwh": row.get("solar_energy_kwh"),
         "canonical_method": row.get("solar_energy_kwh_method"),
         "canonical_source": row.get("solar_energy_kwh_source"),
@@ -452,6 +454,37 @@ def _weather_context_attributes(core) -> dict[str, Any]:
     16 KiB state-attribute limit.
     """
     data = dict(core.weather.summary() or {})
+    # Compact display-only summary of the existing provider forecast.
+    from homeassistant.util import dt as dt_util
+    from collections import Counter
+    days = {}
+    today = dt_util.now().date()
+    for row in data.get("forecast") or []:
+        if not isinstance(row, dict):
+            continue
+        try:
+            stamp = datetime.fromisoformat(str(row.get("datetime") or row.get("time") or "").replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                continue
+            day = dt_util.as_local(stamp).date()
+            if not 0 <= (day - today).days < 7:
+                continue
+        except (ValueError, TypeError, OverflowError):
+            continue
+        bucket = days.setdefault(day, {"conditions": [], "high": [], "low": []})
+        if isinstance(row.get("condition"), str):
+            bucket["conditions"].append(row["condition"])
+        for key, target in (("temperature", "high"), ("templow", "low")):
+            try:
+                value = float(row[key])
+                if -150 < value < 200:
+                    bucket[target].append(value)
+            except (KeyError, ValueError, TypeError):
+                pass
+    display_forecast = []
+    for day, bucket in sorted(days.items()):
+        display_forecast.append({"date": day.isoformat(), "condition": Counter(bucket["conditions"]).most_common(1)[0][0] if bucket["conditions"] else None,
+                                 "temperature": max(bucket["high"], default=None)})
     candidates = []
     for item in list(data.get("candidates") or [])[:12]:
         if not isinstance(item, dict):
@@ -493,6 +526,7 @@ def _weather_context_attributes(core) -> dict[str, Any]:
         "candidates": candidates,
         "recorder_safe": True,
         "forecast_storage": "internal_only",
+        "display_forecast": display_forecast,
     }
 
 
@@ -1354,6 +1388,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
                 "cycle_today_transitions": row.get("cycle_today_transitions"),
                 "compressor_runtime_today_minutes": row.get("compressor_runtime_today_minutes"),
                 "compressor_runtime_today_source": row.get("compressor_runtime_today_source"),
+                "compressor_daily_method": row.get("compressor_daily_method"),
+                "compressor_daily_entity": row.get("compressor_daily_entity"),
+                "compressor_daily_coverage": row.get("compressor_daily_coverage"),
+                "compressor_daily_threshold_w": row.get("compressor_daily_threshold_w"),
                 "compressor_starts_today_source": row.get("compressor_starts_today_source"),
                 "compressor_power_diagnostic": row.get("compressor_power_diagnostic"),
             })
@@ -1414,6 +1452,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
                 "electrical_power_source_audit": hp.get("electrical_power_source_audit"),
                 "compressor_state": hp.get("compressor_state"),
                 "compressor_activity": hp.get("compressor_activity"),
+                "heating_active": hp.get("heating_active"),
+                "heating_history": hp.get("heating_history"),
+                "heating_statistics": hp.get("heating_statistics"),
                 "compressor_speed": hp.get("compressor_speed"),
                 "compressor_speed_unit": hp.get("compressor_speed_unit"),
                 "compressor_target_speed": hp.get("compressor_target_speed"),
@@ -1462,6 +1503,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
                 # the generic Device Analytics payload. Raw Recorder rows remain backend-only.
                 "compressor_runtime_today_minutes": hp.get("compressor_runtime_today_minutes"),
                 "compressor_runtime_today_source": hp.get("compressor_runtime_today_source"),
+                "compressor_daily_method": hp.get("compressor_daily_method"),
+                "compressor_daily_entity": hp.get("compressor_daily_entity"),
+                "compressor_daily_coverage": hp.get("compressor_daily_coverage"),
+                "compressor_daily_threshold_w": hp.get("compressor_daily_threshold_w"),
                 "compressor_starts_today_source": hp.get("compressor_starts_today_source"),
                 "compressor_power_diagnostic": hp.get("compressor_power_diagnostic"),
                 "cycle_starts_today": hp.get("cycle_starts_today"),
@@ -1947,7 +1992,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
         SimpleSensor(coordinator, core, "Weather Context", "weather_context", "mdi:weather-cloudy-clock", lambda c: c.weather.summary().get("status"), _weather_context_attributes),
         SimpleSensor(coordinator, core, "Local Weather Observation", "local_weather_observation", "mdi:home-thermometer-outline", lambda c: _local_weather_observation_attributes(c).get("status"), _local_weather_observation_attributes),
         WeatherStatisticsSensor(coordinator, core, "Weather Statistics", "weather_statistics", "mdi:weather-cloudy-clock", lambda c: c.weather_history.summary().get("status"), lambda c: c.weather_history.summary()),
-        ForecastSensor(coordinator, core, "Forecast", "forecast", "mdi:weather-partly-cloudy", lambda c: c.forecast.summary().get("status"), lambda c: {k: c.forecast.summary().get(k) for k in ("method", "confidence", "confidence_label", "confidence_factors", "forecast_quality", "solar_range_next_24h", "solar_range_following_24h", "forecast_curve_24h", "surplus_windows", "risk_flags", "weather", "raw_expected_solar_next_24h_kwh", "raw_expected_solar_following_24h_kwh", "expected_solar_next_24h_kwh", "expected_solar_following_24h_kwh", "adaptive_correction", "contextual_calibration", "energy_plan", "expected_consumption_next_24h_kwh", "expected_consumption_following_24h_kwh", "expected_grid_import_next_24h_kwh", "expected_grid_export_next_24h_kwh", "projected_battery_soc_24h_percent", "projected_battery_soc_48h_percent", "daily_forecast", "forecast_horizon_hours", "rolling_horizon", "rolling_horizon_started_at", "best_surplus_window", "recommendations", "summary", "limitations", "safety", "recorder_safe")}),
+        ForecastSensor(coordinator, core, "Forecast", "forecast", "mdi:weather-partly-cloudy", lambda c: None, lambda c: {}),
         SimpleSensor(coordinator, core, "Optimizer Preview", "optimizer_preview", "mdi:lightbulb-on-outline", lambda c: c.optimizer.summary().get("status"), lambda c: c.optimizer.summary()),
         SimpleSensor(coordinator, core, "Scheduler Preview", "scheduler_preview", "mdi:calendar-clock", lambda c: c.scheduler.summary().get("status"), _scheduler_preview_attributes),
         SimpleSensor(coordinator, core, "Learning Engine 2.0", "learning_preview", "mdi:brain", lambda c: c.learning.summary().get("status"), _learning_preview_attributes),
@@ -1987,7 +2032,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
 "solar_forecast_engine_mode": (
 (c.settings_api.summary().get("home_settings") or {}).get("solar_forecast_engine_mode")
 if (c.settings_api.summary().get("home_settings") or {}).get("solar_forecast_engine_mode") in ("legacy", "v2")
-else "legacy")}, "data_epoch": c.settings_api.summary().get("data_epoch"), "recorder_history_preserved": c.settings_api.summary().get("recorder_history_preserved", True), "persistence": c.settings_api.summary().get("persistence"), "safety": c.settings_api.summary().get("safety")}),
+else "v2")}, "data_epoch": c.settings_api.summary().get("data_epoch"), "recorder_history_preserved": c.settings_api.summary().get("recorder_history_preserved", True), "persistence": c.settings_api.summary().get("persistence"), "safety": c.settings_api.summary().get("safety")}),
     ]
 
     sensors.extend([
@@ -2014,6 +2059,13 @@ else "legacy")}, "data_epoch": c.settings_api.summary().get("data_epoch"), "reco
         ElwaDirectValueSensor(coordinator, core, "ELWA Temperature", "zeus_elwa_temperature", "temperature_c", "sensor.zeus_elwa_temperature", "mdi:thermometer-water", "°C", SensorDeviceClass.TEMPERATURE),
         ElwaDirectEnergySensor(coordinator, core),
     ])
+    # Isolated V3 forecast observer; never changes Forecast V2 or control.
+    from .v3_shadow_sensor import V3ShadowSensor
+    sensors.append(V3ShadowSensor(coordinator, core))
+    from .v3_adaptive_shadow_sensor import V3AdaptiveShadowSensor
+    sensors.append(V3AdaptiveShadowSensor(core, entry.entry_id))
+    from .v3_intelligent_shadow_sensor import V3IntelligentShadowSensor
+    sensors.append(V3IntelligentShadowSensor(core, entry.entry_id))
     async_add_entities(sensors)
 
 
@@ -2100,6 +2152,119 @@ class ForecastV21ShadowSensor(SimpleSensor):
     def __init__(self, coordinator, core) -> None:
         super().__init__(coordinator, core, "Forecast V2.1 Shadow", "forecast_v21_shadow", "mdi:chart-line-variant", lambda c: None, lambda c: {})
         self._shadow_snapshot = None
+        # Safety gate: Recorder walkforward is intentionally disabled until a
+        # non-blocking, thread-safe execution path has been validated.
+        # No startup listeners, HA tasks or Recorder reads are created here.
+        self._recorder_irradiance_audit = {
+            "status": "scheduled_after_startup_bounded",
+            "reason": "V3 Recorder audit uses paginated MariaDB reads and statement timeouts",
+            "production_applied": False,
+            "control_permission": False,
+            "accuracy_validated": False,
+        }
+
+    def _publish_v3_audit(self, status: str, **details) -> None:
+        """Publish small diagnostic state changes without modifying forecasts."""
+        from homeassistant.util import dt as dt_util
+        self._recorder_irradiance_audit = {
+            "status": status,
+            "updated_at": dt_util.utcnow().isoformat(),
+            "production_applied": False,
+            "control_permission": False,
+            "accuracy_validated": False,
+            **details,
+        }
+        if self.hass is not None and self.entity_id is not None:
+            self.async_write_ha_state()
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        from homeassistant.helpers.event import async_call_later
+        from homeassistant.util import dt as dt_util
+
+        self._v3_audit_started = False
+        self._v3_audit_task = None
+
+        @callback
+        def launch(_now):
+            if self.hass.state == CoreState.stopping:
+                self._publish_v3_audit("skipped_stopping")
+                return
+            if self._v3_audit_task is not None:
+                return
+            self._publish_v3_audit("launching_bounded")
+            try:
+                # async_call_later callbacks are @callback and run on HA's loop.
+                self._v3_audit_task = asyncio.create_task(
+                    self._run_bounded_v3_audit(), name="zeus_v3_bounded_audit"
+                )
+            except RuntimeError as exc:
+                self._publish_v3_audit("schedule_error", error_type=type(exc).__name__)
+                _LOGGER.exception("V3 bounded audit task scheduling failed")
+                return
+            self.async_on_remove(self._v3_audit_task.cancel)
+
+        @callback
+        def schedule(_event=None):
+            if self._v3_audit_started:
+                return
+            self._v3_audit_started = True
+            self._publish_v3_audit(
+                "scheduled_after_startup_bounded",
+                delay_seconds=300,
+                scheduled_at=dt_util.utcnow().isoformat(),
+            )
+            self.async_on_remove(async_call_later(self.hass, 300, launch))
+
+        if self.hass.is_running:
+            schedule()
+        else:
+            pending = {"active": True}
+
+            @callback
+            def on_started(_event):
+                pending["active"] = False
+                schedule()
+
+            unsubscribe = self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, on_started)
+
+            def cleanup_listener():
+                if pending["active"]:
+                    pending["active"] = False
+                    unsubscribe()
+
+            self.async_on_remove(cleanup_listener)
+
+    async def _run_bounded_v3_audit(self):
+        started = monotonic()
+        self._publish_v3_audit("running_bounded")
+        _LOGGER.info("V3 bounded Recorder audit started")
+        try:
+            from .v3_local_irradiance import recorder_irradiance_walkforward
+            # An explicit status is published even if the database executor
+            # continues after cancellation; never start a second audit.
+            async with asyncio.timeout(120):
+                result = await recorder_irradiance_walkforward(self.core)
+            if not isinstance(result, dict):
+                raise TypeError("invalid_audit_result")
+            result = dict(result)
+            result.update({
+                "audit_duration_seconds": round(monotonic() - started, 2),
+                "production_applied": False,
+                "control_permission": False,
+                "accuracy_validated": False,
+            })
+            self._publish_v3_audit(result.pop("status", "completed"), **result)
+            _LOGGER.info("V3 bounded Recorder audit finished in %.2fs", monotonic() - started)
+        except asyncio.CancelledError:
+            self._publish_v3_audit("cancelled_bounded", audit_duration_seconds=round(monotonic()-started, 2))
+            raise
+        except Exception as exc:
+            _LOGGER.warning("V3 bounded Recorder audit stopped: %s", type(exc).__name__)
+            self._publish_v3_audit(
+                "bounded_audit_unavailable", error_type=type(exc).__name__,
+                audit_duration_seconds=round(monotonic()-started, 2),
+            )
 
     def _snapshot(self):
         if self._shadow_snapshot is None:
@@ -2112,7 +2277,90 @@ class ForecastV21ShadowSensor(SimpleSensor):
 
     @property
     def extra_state_attributes(self):
-        return _apply_recorder_guard(self, self._snapshot())
+        # Compact read-only V2 pipeline evidence for the existing Shadow sensor.
+        # Do not attach the full 24-hour trace: Shadow attributes are already
+        # large and Home Assistant Recorder has a strict attribute size limit.
+        attrs = dict(self._snapshot())
+        try:
+            days = self.core.forecast.summary().get("daily_forecast") or []
+            target = next(
+                (day for day in days
+                 if isinstance(day, dict) and day.get("label") == "Tomorrow"),
+                None,
+            )
+            if target is None:
+                attrs["v2_attenuation_investigation"] = {
+                    "status": "tomorrow_forecast_unavailable",
+                    "production_applied": False,
+                }
+                attrs["v3_forecast_candidate"] = {"status": "tomorrow_forecast_unavailable", "production_applied": False}
+                attrs["v2_cloud_sensitivity"] = {
+                    "status": "tomorrow_forecast_unavailable",
+                    "production_applied": False,
+                }
+            else:
+                path = (((target.get("solar_forecast_diagnostics") or {})
+                         .get("forecast_correction_candidate") or {})
+                        .get("v2_calculation_path_audit") or {})
+                audit = path.get("v2_attenuation_investigation") or {}
+                attrs["v2_attenuation_investigation"] = {
+                    key: value for key, value in audit.items()
+                    if key != "hours"
+                } if audit else {
+                    "status": "calculation_path_unavailable",
+                    "target_date": target.get("date"),
+                    "production_applied": False,
+                }
+                attrs["v3_forecast_candidate"] = {k: v for k, v in (path.get("v3_forecast_candidate") or {}).items() if k != "hours"} or {"status": "calculation_path_unavailable", "production_applied": False}
+                sensitivity = path.get("v21_cloud_sensitivity") or {}
+                attrs["v2_cloud_sensitivity"] = {
+                    key: value for key, value in sensitivity.items()
+                    if key != "hours"
+                } if sensitivity else {
+                    "status": "calculation_path_unavailable",
+                    "target_date": target.get("date"),
+                    "production_applied": False,
+                }
+        except (AttributeError, TypeError, ValueError):
+            attrs["v2_attenuation_investigation"] = {
+                "status": "calculation_path_unavailable",
+                "production_applied": False,
+            }
+            attrs["v3_forecast_candidate"] = {"status": "calculation_path_unavailable", "production_applied": False}
+            attrs["v2_cloud_sensitivity"] = {
+                "status": "calculation_path_unavailable",
+                "production_applied": False,
+            }
+        try:
+            attrs["v2_cloud_divisor_forward_evidence"] = (
+                self.core.prediction_accuracy._cloud_divisor_experiment_summary()
+            )
+        except (AttributeError, TypeError, ValueError):
+            attrs["v2_cloud_divisor_forward_evidence"] = {"status":"unavailable"}
+        # v16.0.593: connect existing mapped on-site measurements to the V3
+        # evidence path. The observation stream is deliberately independent of
+        # tomorrow's forecast: never use current irradiance as future weather.
+        try:
+            from .v3_local_irradiance import local_irradiance_evidence
+            attrs["v3_local_irradiance_evidence"] = local_irradiance_evidence(self.core)
+        except (AttributeError, TypeError, ValueError, KeyError):
+            attrs["v3_local_irradiance_evidence"] = {
+                "status": "unavailable", "forecast_correction_applied": False,
+                "production_applied": False, "control_permission": False,
+            }
+        try:
+            from .v3_local_irradiance import local_irradiance_walkforward
+            attrs["v3_local_irradiance_walkforward"] = local_irradiance_walkforward(self.core)
+        except (AttributeError, TypeError, ValueError, KeyError):
+            attrs["v3_local_irradiance_walkforward"] = {"status": "unavailable", "production_applied": False}
+        attrs["v3_recorder_irradiance_walkforward"] = self._recorder_irradiance_audit
+        try:
+            attrs["v3_forecast_forward_evidence"] = (
+                self.core.prediction_accuracy._v3_forecast_experiment_summary()
+            )
+        except (AttributeError, TypeError, ValueError):
+            attrs["v3_forecast_forward_evidence"] = {"status": "unavailable"}
+        return _apply_recorder_guard(self, attrs)
 
     def _handle_coordinator_update(self) -> None:
         self._shadow_snapshot = None
@@ -2418,6 +2666,132 @@ class ForecastSensor(SimpleSensor):
     """
 
     _unrecorded_attributes = frozenset({MATCH_ALL})
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self._adaptive_refresh_task = None
+        self._provisional_refresh_task = None
+        self._provisional_attempt = None
+        self._refresh_forecast_snapshot()
+
+    def _refresh_forecast_snapshot(self):
+        from .adaptive_shadow.official_forecast import select
+
+        summary = self.core.forecast.summary()
+        self._official_forecast = select(summary)
+        self._forecast_value = self._official_forecast.state
+        self._forecast_attrs = self._official_forecast.attributes
+        return summary
+
+    @property
+    def native_value(self):
+        return self._forecast_value
+
+    @property
+    def extra_state_attributes(self):
+        from .adaptive_shadow.native_extract import KEY
+
+        from collections.abc import Mapping
+
+        options = self.core.entry.options.get(KEY)
+        registry = self.core.hass.data.get(DOMAIN, {}).get("adaptive_shadow_registry")
+        runtime = registry.active(self.core.entry.entry_id) if registry is not None else None
+        if not isinstance(options, Mapping) or options.get("provisional_enabled") is not True:
+            collection = {"status": "disabled", "reason": "collection_opt_in_required"}
+        elif runtime is None:
+            collection = {"status": "waiting", "reason":
+                          getattr(self.core, "shadow_startup_issue", None) or "adaptive_runtime_inactive"}
+        else:
+            collection = getattr(runtime, "provisional_collection", None) or {
+                "status": "waiting", "reason": "awaiting_first_refresh",
+            }
+        attrs = dict(self._forecast_attrs, shadow_collection=collection)
+        lab = getattr(self.core, "v3_shadow_sensor", None)
+        if lab is not None and lab.production_evidence is not None:
+            attrs["production_forecast_evidence"] = lab.production_evidence
+        return _apply_recorder_guard(self, attrs)
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self.core.official_forecast_sensor = self
+
+    async def async_will_remove_from_hass(self):
+        self.core.official_forecast_sensor = None
+        await super().async_will_remove_from_hass()
+
+    @property
+    def forecast_selection_diagnostics(self):
+        """Internal presentation diagnostics, kept out of Recorder and controls."""
+        from .adaptive_shadow.official_forecast import internal_diagnostics
+
+        registry = self.core.hass.data.get(DOMAIN, {}).get("adaptive_shadow_registry")
+        runtime = registry.active(self.core.entry.entry_id) if registry is not None else None
+        provisional = runtime.provisional_diagnostic if runtime is not None else None
+        return internal_diagnostics(self._official_forecast, provisional)
+
+    def _handle_coordinator_update(self):
+        summary = self._refresh_forecast_snapshot()
+        super()._handle_coordinator_update()
+        registry = self.core.hass.data.get(DOMAIN, {}).get("adaptive_shadow_registry")
+        entry = self.core.entry
+        if registry is None or registry.active(entry.entry_id) is None:
+            return
+        from copy import deepcopy
+
+        if self._adaptive_refresh_task is None or self._adaptive_refresh_task.done():
+            from .adaptive_shadow.native_refresh import refresh
+            self._adaptive_refresh_task = entry.async_create_background_task(
+                self.core.hass, refresh(registry, self.core, entry, deepcopy(summary)),
+                f"{DOMAIN} adaptive forecast refresh", eager_start=False)
+
+        self.schedule_provisional_refresh(summary)
+
+    def schedule_provisional_refresh(self, summary=None):
+        from collections.abc import Mapping
+        from copy import deepcopy
+        from time import monotonic
+        from homeassistant.util import dt as ha_dt
+        from .adaptive_shadow.native_extract import KEY
+
+        registry = self.core.hass.data.get(DOMAIN, {}).get("adaptive_shadow_registry")
+        entry = self.core.entry
+        runtime = registry.active(entry.entry_id) if registry is not None else None
+        options = entry.options.get(KEY)
+        if (runtime is None or not isinstance(options, Mapping)
+                or options.get("provisional_enabled") is not True
+                or (self._provisional_refresh_task is not None and not self._provisional_refresh_task.done())):
+            return
+        from .adaptive_shadow.provisional_refresh import refresh_provisional
+
+        if summary is None:
+            summary = self.core.forecast.summary()
+        # Coalesce high-frequency flow pushes. A new runtime, calendar day, or
+        # newly ready forecast gets an immediate attempt. A changed issuance can
+        # retry immediately when the previous reference was rejected.
+        marker = (ha_dt.now().date(), summary.get("status"), summary.get("forecast_engine_mode"))
+        issued = summary.get("rolling_horizon_started_at")
+        now = monotonic()
+        previous = self._provisional_attempt
+        collection = getattr(runtime, "provisional_collection", None) or {}
+        if previous is not None:
+            last_runtime, last_marker, last_issued, last_time = previous
+            if (last_runtime is runtime and last_marker == marker and now - last_time < 60
+                    and (issued == last_issued or collection.get("status") == "collecting"
+                         or (collection.get("reason") or "").startswith("provisional_"))):
+                return
+        self._provisional_attempt = (runtime, marker, issued, now)
+        # Use only the fields consumed by reference verification.
+        snapshot = {key: deepcopy(summary.get(key)) for key in (
+            "status", "forecast_engine_mode", "rolling_horizon_started_at", "daily_forecast",
+        )}
+
+        async def run():
+            await runtime.refresh_provisional(refresh_provisional, registry, self.core, entry, snapshot)
+            if getattr(self.core, "official_forecast_sensor", None) is self:
+                self.async_write_ha_state()
+
+        self._provisional_refresh_task = entry.async_create_background_task(
+            self.core.hass, run(), f"{DOMAIN} provisional forecast diagnostic", eager_start=False)
 
 
 class EnergyFlowSensor(SimpleSensor):

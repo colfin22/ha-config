@@ -17,6 +17,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -38,7 +39,9 @@ from .announcer import (
     size_auto_install_enabled,
     start_announcement,
 )
+from .ai_safety_check import async_run_ai_safety_check
 from .const import (
+    CONF_AI_SAFETY_CHECK_ENTITY_ID,
     CONF_ANNOUNCE_HOURS,
     CONF_LARGE_AUTO_INSTALL,
     CONF_MEDIUM_AUTO_INSTALL,
@@ -50,6 +53,7 @@ from .const import (
     localized_strings,
 )
 from .coordinator import UpdateManagerCoordinator
+from .device_identity import is_hacs_entity
 from .entity_rename import relabel_key
 from .github_auth import GitHubAuthManager
 from .github_release_notes import parse_release_url
@@ -69,6 +73,22 @@ _LOGGER = logging.getLogger(__name__)
 _MARKETPLACE_WARNING_NOT_ACCEPTED_KEY = "warning_not_accepted"
 
 
+def install_service_data(hass: HomeAssistant, entity_id: str) -> dict[str, Any]:
+    """The update.install service_data for entity_id, requesting a backup
+    exactly when its own supported_features says it can provide one --
+    never a frontend-supplied flag (found live, 2026-11-18, see
+    websocket_api.py's own _handle_install docstring for the real bug this
+    already fixed once). Shared by this module's own _async_execute and
+    websocket_api.py's _handle_install, which each had their own identical
+    copy of this exact check (found by /code-review)."""
+    state = hass.states.get(entity_id)
+    supported_features = state.attributes.get("supported_features", 0) if state else 0
+    service_data: dict[str, Any] = {"entity_id": entity_id}
+    if supported_features & UpdateEntityFeature.BACKUP:
+        service_data["backup"] = True
+    return service_data
+
+
 def failure_reason_for(exception: BaseException) -> str | None:
     """The specific, labeled reason for a failed install's "Failed updates"
     notification, or None for the generic case. Shared by
@@ -85,6 +105,12 @@ STORAGE_KEY = f"{DOMAIN}_pending_installs"
 _CHECK_INTERVAL = timedelta(minutes=5)
 _PENDING_NOTIFICATION_ID = f"{DOMAIN}_pending_installs"
 _PANEL_UPDATES_URL = "/update-manager/updates"
+# How far apart consecutive EVENT_ANNOUNCED fires within the same tick are
+# spaced, see self._announce_fire_count's own comment for why. 1.5s
+# keeps a default `mode: queued` automation (max 10) comfortably inside
+# its own max-runs window for a realistic batch size, without making a
+# genuinely large batch's own total announce window noticeably long.
+_ANNOUNCE_FIRE_STAGGER_SECONDS = 1.5
 
 # hass.config.language-driven, same convention the panel's own TRANSLATIONS
 # already uses (see update-manager-panel.js) -- found live there: a user with
@@ -192,6 +218,7 @@ def auto_install_rules_from_options(options: dict) -> AutoInstallRules:
         medium_auto_install=bool(options.get(CONF_MEDIUM_AUTO_INSTALL, False)),
         large_auto_install=bool(options.get(CONF_LARGE_AUTO_INSTALL, False)),
         announce_wait=timedelta(hours=options.get(CONF_ANNOUNCE_HOURS, DEFAULT_ANNOUNCE_HOURS)),
+        ai_safety_check_entity_id=options.get(CONF_AI_SAFETY_CHECK_ENTITY_ID) or None,
     )
 
 
@@ -227,15 +254,31 @@ class InstallManager:
         self._rollout_manager = rollout_manager
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._pending: dict[str, PendingAnnouncement] = {}
-        # entity_id -> the to_version the user explicitly cancelled -- stays
-        # quiet for that exact target, a newer version is free to announce.
-        self._cancelled: dict[str, str] = {}
+        # entity_id -> (to_version, reason) the install was cancelled for --
+        # stays quiet for that exact target, a newer version is free to
+        # announce. reason is None for a plain, manual cancel (the websocket
+        # handler/cancel_scheduled_install service, neither of which passes
+        # one), or the AI safety check's own short explanation when that's
+        # what cancelled it (async_cancel's own reason parameter).
+        self._cancelled: dict[str, tuple[str, str | None]] = {}
+        # entity_id -> (to_version, status, reason, reason_code, notable)
+        # for the AI safety check's own non-cancelling outcomes ("passed"/
+        # "failed", see ai_safety_check.py's own AiSafetyCheckResult
+        # comment for what each one is). The cancelling outcome already
+        # lives in self._cancelled above, no second place needed for that
+        # one. Persisted the same way that dict already is, direct user
+        # feedback, 2026-11-28: originally left out (purely for the
+        # timeline's own display, nothing here ever gates a decision), but
+        # losing it on every restart meant re-running a real AI-task call
+        # for every already-checked update, just to reproduce a result that
+        # already existed.
+        self._ai_check_results: dict[str, tuple[str, str, str | None, str | None, bool]] = {}
         # Set by _async_announce/_async_remove/the stale-cancellation prune
         # during a tick, so _async_tick can save once at the end instead of
         # once per changed entity -- see _async_tick's own comment.
         self._dirty = False
         self._unsub_timer = None
-        self._unsub_coordinator_listener = None
+        self._unsub_coordinator_listener: Callable[[], None] | None = None
         # Fired whenever self._pending/self._failed change, i.e. right
         # alongside _refresh_pending_notification/_refresh_failed_notification
         # (see pending_entities/failed_entities below for the two sensors
@@ -258,6 +301,20 @@ class InstallManager:
         # time eligibility briefly recovers. Not persisted, same "meaningful
         # only for a live process" reasoning as self._recently_executed above.
         self._recently_announced: dict[str, tuple[str, datetime]] = {}
+        # How many EVENT_ANNOUNCED fires this tick has already staggered --
+        # reset once per _async_tick, right before its own gather (see that
+        # method's own comment), then read-and-incremented by
+        # _async_announce to space consecutive fires out in time. Found
+        # live, 2026-11-02: a `mode: queued` automation reacting to this
+        # event (the default for this project's own notifications
+        # Blueprint) hit its own default max-runs-of-10 within seconds for
+        # a batch bigger than that, silently dropping the rest. HA's own
+        # queued-mode script.py never re-queues a rejected run, see
+        # _ANNOUNCE_FIRE_STAGGER_SECONDS below for the actual spacing.
+        # Safe to read-then-increment with no lock of its own: every
+        # access happens on this single-threaded event loop with no await
+        # between the read and the write.
+        self._announce_fire_count = 0
         # entity_id -> (to_version, reason tag or None) that just failed to
         # install, purely to rebuild _refresh_failed_notification's own
         # single notification from the current, complete picture -- not
@@ -323,8 +380,10 @@ class InstallManager:
         # something confirmed live yet, but the exact same shape of bug
         # staging_skip.py already had to fix once.
         self._lock = asyncio.Lock()
-        # Serializes the actual update.install dispatches from
-        # _async_run_install against each other, distinct from self._lock
+        # Serializes update.install dispatches for HACS/Marketplace-backed
+        # entities specifically against each other (see
+        # async_dispatch_install's own docstring for why it's scoped that
+        # narrowly, and why it wasn't always), distinct from self._lock
         # above (which only serializes whole tick passes, not the installs
         # a single tick's own asyncio.gather fires concurrently). Found
         # live, 2026-11-02: a batch of simultaneous auto-installs (several
@@ -337,11 +396,12 @@ class InstallManager:
         # dispatched via its own hass.async_create_task (not awaited inline
         # by _async_execute), so a slow install still doesn't hold up
         # evaluating the rest of the batch; only the actual service call
-        # itself now waits its turn. Doesn't cover RolloutManager's own
-        # Zigbee-queued dispatches (rollout_manager.py's _async_dispatch,
-        # already paced per Zigbee network) or a manual Update All click
-        # (websocket_api.py, outside this class entirely); neither of
-        # those reproduced the reported race, both deliberately left alone.
+        # itself now waits its turn, and (since async_dispatch_install's own
+        # 2026-11-14 fix) only when it's actually a HACS-backed entity.
+        # Doesn't cover RolloutManager's own Zigbee-queued dispatches
+        # (rollout_manager.py's _async_dispatch, already paced per Zigbee
+        # network): a different resource (the Zigbee radio, not this
+        # directory), already serialized by its own, separate mechanism.
         self._install_lock = asyncio.Lock()
 
     async def async_load(self) -> None:
@@ -355,10 +415,26 @@ class InstallManager:
             )
             for entity_id, entry in data.get("pending", {}).items()
         }
-        self._cancelled = dict(data.get("cancelled", {}))
+        # Backward-compatible: an older install wrote a bare to_version
+        # string per entity_id, before a reason was ever recorded alongside
+        # it. Read as (value, None) same as a reason-less cancel always was.
+        self._cancelled = {
+            entity_id: (entry, None) if isinstance(entry, str) else (entry["to_version"], entry.get("reason"))
+            for entity_id, entry in data.get("cancelled", {}).items()
+        }
         self._postponed = {
             entity_id: (entry["to_version"], entry["required_version"])
             for entity_id, entry in data.get("postponed", {}).items()
+        }
+        self._ai_check_results = {
+            entity_id: (
+                entry["to_version"],
+                entry["status"],
+                entry["reason"],
+                entry["reason_code"],
+                entry["notable"],
+            )
+            for entity_id, entry in data.get("ai_check_results", {}).items()
         }
 
     async def _async_save(self) -> None:
@@ -372,10 +448,23 @@ class InstallManager:
                     }
                     for entity_id, p in self._pending.items()
                 },
-                "cancelled": self._cancelled,
+                "cancelled": {
+                    entity_id: {"to_version": to_version, "reason": reason}
+                    for entity_id, (to_version, reason) in self._cancelled.items()
+                },
                 "postponed": {
                     entity_id: {"to_version": to_version, "required_version": required_version}
                     for entity_id, (to_version, required_version) in self._postponed.items()
+                },
+                "ai_check_results": {
+                    entity_id: {
+                        "to_version": to_version,
+                        "status": status,
+                        "reason": reason,
+                        "reason_code": reason_code,
+                        "notable": notable,
+                    }
+                    for entity_id, (to_version, status, reason, reason_code, notable) in self._ai_check_results.items()
                 },
             }
         )
@@ -391,6 +480,32 @@ class InstallManager:
         postponed = self._postponed.get(entity_id)
         return postponed[1] if postponed is not None else None
 
+    def _prune_if_stale(
+        self, table: dict[str, tuple[Any, ...]], entity_id: str, current_to_version: str
+    ) -> tuple[Any, ...] | None:
+        """Removes entity_id's entry from table (self._cancelled or
+        self._ai_check_results, both keyed [0] by to_version) if it's for a
+        different version than current_to_version -- it's no longer
+        relevant either way, so prune it instead of letting it linger in
+        storage forever. Returns the surviving entry, or None if there
+        wasn't one or it was just pruned."""
+        entry = table.get(entity_id)
+        if entry is not None and entry[0] != current_to_version:
+            del table[entity_id]
+            self._dirty = True
+            return None
+        return entry
+
+    @staticmethod
+    def _entry_for_version(table: dict[str, tuple[Any, ...]], entity_id: str, to_version: str) -> tuple[Any, ...] | None:
+        """The cached entry for entity_id in table (self._cancelled or
+        self._ai_check_results, both keyed [0] by to_version), or None if
+        there isn't one or it's for a version that's since moved on --
+        shared lookup+match logic for is_cancelled/cancelled_reason/
+        ai_check_result below, which otherwise each hand-copied it."""
+        entry = table.get(entity_id)
+        return entry if entry is not None and entry[0] == to_version else None
+
     def is_cancelled(self, entity_id: str, to_version: str) -> bool:
         """Whether async_cancel was already called for this exact entity/
         version pair -- read by websocket_api.py's own _handle_updates so
@@ -404,7 +519,28 @@ class InstallManager:
         the dialog right after clicking Cancel showed the exact same
         projection and Cancel button back again, reading as if cancelling
         had done nothing even though it silently already had."""
-        return self._cancelled.get(entity_id) == to_version
+        return self._entry_for_version(self._cancelled, entity_id, to_version) is not None
+
+    def cancelled_reason(self, entity_id: str, to_version: str) -> str | None:
+        """The AI safety check's own short reason this exact cancellation
+        happened for, or None for a plain, reason-less manual cancel --
+        read by the coordinator alongside is_cancelled above, for the
+        panel's own "Cancelled: <reason>" timeline step."""
+        cancelled = self._entry_for_version(self._cancelled, entity_id, to_version)
+        return cancelled[1] if cancelled is not None else None
+
+    def ai_check_result(self, entity_id: str, to_version: str) -> tuple[str, str | None, str | None, bool] | None:
+        """The AI safety check's own non-cancelling outcome ("passed"/
+        "failed") for this exact entity/version, or None if it never ran
+        (no ai_task configured, or to_version has since moved on). Mirrors
+        is_cancelled/cancelled_reason above, read by the coordinator the
+        same way. The third item is reason_code (see ai_safety_check.py's
+        own AiSafetyCheckReasonCode), None for a "passed" result or a
+        "failed" one with no standard, UI-displayable shape. The fourth is
+        notable (see AiSafetyCheckResult's own comment): whether reason is
+        actually worth showing a person, not just logging."""
+        result = self._entry_for_version(self._ai_check_results, entity_id, to_version)
+        return (result[1], result[2], result[3], result[4]) if result is not None else None
 
     @property
     def all_pending(self) -> list[PendingAnnouncement]:
@@ -476,6 +612,151 @@ class InstallManager:
         visible until one of those happened to fire on its own."""
         await self._async_tick(dt_util.utcnow())
 
+    def async_retry_missing_ai_checks(self) -> None:
+        """Called by coordinator.py's own periodic self-healing recheck
+        (every 15 minutes, no human involved), deliberately narrower than
+        async_retry_missing_or_failed_ai_checks below. Direct user
+        feedback, 2026-11-27: endlessly re-running an already-failed check
+        on a timer, forever, isn't "self-healing" for a failure reason
+        that's an established fact about this exact release (no release
+        notes exist for it, say), not a transient glitch. That would just
+        hammer the same ai_task entity every 15 minutes for no reason,
+        indefinitely. Retries an entity that's never been checked at all
+        (see the shared method's own point 2) the same as the manual
+        button does, plus -- direct user feedback, 2026-12-03 -- a genuine
+        past failure whose own reason_code is None: that shape is always a
+        raw, unpredictable ai_task/provider error (a 503 "high demand",
+        a timeout), never a known, stable fact about this release the way
+        no_release_notes/fetch_error are, so it's usually gone again a
+        quarter-hour later and is worth this same quiet self-heal. A known,
+        stable reason_code is still left for the manual refresh button
+        alone, an explicit, one-off human action, not an automatic loop
+        that never stops asking something that won't change."""
+        self._async_retry_ai_checks(include_previously_failed=False)
+
+    def async_retry_missing_or_failed_ai_checks(self) -> None:
+        """Called by the panel's own manual refresh button (websocket_api.py's
+        refresh_community_verdicts handler), same "a manual refresh should
+        also retry what's stale" intent as its other calls. Direct user
+        feedback, 2026-11-27, two distinct gaps, both funneled into the
+        same sequential retry below:
+
+        1. A real, now-fixed bug left several entities' own AI safety
+           check marked "failed" with no way to ever get a fresh attempt.
+           Retries every failure regardless of reason_code, unlike the
+           periodic recheck above, which leaves a known, stable one (see
+           that method's own comment) for this button alone.
+        2. An entity already pending/announced *before* an ai_task entity
+           was ever configured (or before this feature even existed) never
+           got a first attempt at all, not just a failed one. The check
+           only ever runs once, at the moment of a fresh announcement (see
+           _fire_announced), so a still-pending entity from before that
+           moment existed has no entry in self._ai_check_results/
+           self._cancelled whatsoever, not even a "failed" one to notice
+           and retry. Confirmed live, 2026-11-27: several already-pending
+           entities showed no AI-check detail at all in the timeline."""
+        self._async_retry_ai_checks(include_previously_failed=True)
+
+    async def async_retry_ai_check(self, entity_id: str, to_version: str) -> None:
+        """The panel's own per-entity "Try again" action, right next to a
+        failed AI safety check in that one entity's own timeline -- unlike
+        both policies above, always retries regardless of reason_code: an
+        explicit, deliberate click on this exact entity is reason enough
+        on its own, the same "a human asked for this one, right now" logic
+        the manual refresh button already applies to every failure at
+        once. to_version is required and must still match the live
+        PendingAnnouncement -- a stale dialog clicking "Try again" for a
+        jump that's already resolved (installed, cancelled, superseded by
+        a newer version) is simply a no-op, not an error.
+
+        Awaited all the way through, unlike the batch retries above (a
+        detached task each, so one slow ai_task call can't hold up
+        several others queued behind it) -- a single explicit click has no
+        such batching concern, and the panel's own "Try again" button
+        (ha-progress-button, see _openAiCheckReasonModal) needs this to
+        actually finish before it re-reads the result, direct user
+        feedback, 2026-12-03: the fire-and-forget version left the dialog
+        showing the stale pre-retry failure until manually closed and
+        reopened."""
+        ai_task_entity_id = self._rules.ai_safety_check_entity_id
+        if not ai_task_entity_id:
+            return
+        pending = self._pending.get(entity_id)
+        if pending is None or pending.to_version != to_version:
+            return
+        from_version = self._current_from_version(entity_id)
+        if from_version is None:
+            return
+        await self._async_handle_ai_safety_check(entity_id, from_version, to_version, ai_task_entity_id)
+
+    def _current_from_version(self, entity_id: str) -> str | None:
+        """entity_id's currently-installed version per the coordinator's own
+        cache, or None if it isn't cached at all -- shared by both loops in
+        _async_retry_ai_checks below, which otherwise each hand-copied this
+        lookup."""
+        cached = self._coordinator.cache.get(entity_id)
+        return cached.get("installed_version") if cached else None
+
+    def _async_retry_ai_checks(self, *, include_previously_failed: bool) -> None:
+        """Re-running for the exact same still-pending to_version, not
+        waiting for a newer version to come along naturally.
+
+        One detached task overall, not one per entity: direct user
+        feedback, 2026-11-27, firing every retry at once would hit the
+        exact same configured ai_task entity simultaneously, worsening the
+        provider-side "high demand" overload this is meant to recover
+        from, not just working around it. Processed one at a time instead
+        (see _async_retry_ai_checks_sequential below), same "never
+        block on an ai_task call" reasoning _fire_announced's own comment
+        already gives for why this whole thing is a detached task at all.
+        This method itself still returns immediately either way, its two
+        public callers' own response doesn't wait for any of this."""
+        ai_task_entity_id = self._rules.ai_safety_check_entity_id
+        if not ai_task_entity_id:
+            return
+        candidates: list[tuple[str, str, str]] = []
+        retried_entity_ids: set[str] = set()
+        for entity_id, (to_version, status, _reason, reason_code, _notable) in list(self._ai_check_results.items()):
+            if status != "failed":
+                continue
+            # include_previously_failed (the manual refresh button) retries
+            # every failure; the periodic self-heal only retries one whose
+            # reason_code is None -- see async_retry_missing_ai_checks's own
+            # docstring for why that shape, specifically, is worth an
+            # automatic retry and a known, stable one isn't.
+            if not include_previously_failed and reason_code is not None:
+                continue
+            from_version = self._current_from_version(entity_id)
+            if from_version is None:
+                continue
+            candidates.append((entity_id, from_version, to_version))
+            retried_entity_ids.add(entity_id)
+        # Whitelisted/instant entities never reach self._pending at all
+        # (decide_action sends those straight to "execute", see
+        # announcer.py's own docstring), so iterating this dict already
+        # excludes exactly the entities this feature deliberately never
+        # checks in the first place (announce_hours=0/instant means no
+        # cancel-window for anyone, the AI included), with no extra
+        # filtering needed.
+        for entity_id, pending in self._pending.items():
+            if entity_id in retried_entity_ids:
+                continue
+            existing = self._ai_check_results.get(entity_id)
+            if existing is not None and existing[0] == pending.to_version:
+                continue  # already has a real, current-version result
+            from_version = self._current_from_version(entity_id)
+            if from_version is None:
+                continue
+            candidates.append((entity_id, from_version, pending.to_version))
+        if candidates:
+            self.hass.async_create_task(self._async_retry_ai_checks_sequential(candidates, ai_task_entity_id))
+
+    async def _async_retry_ai_checks_sequential(
+        self, candidates: list[tuple[str, str, str]], ai_task_entity_id: str
+    ) -> None:
+        for entity_id, from_version, to_version in candidates:
+            await self._async_handle_ai_safety_check(entity_id, from_version, to_version, ai_task_entity_id)
+
     def async_add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
         """Registers a callback fired whenever self._pending/self._failed
         change (see _fire_listeners below), for sensor.py's own
@@ -525,7 +806,7 @@ class InstallManager:
             self._unsub_coordinator_listener()
             self._unsub_coordinator_listener = None
 
-    async def async_cancel(self, entity_id: str, to_version: str) -> None:
+    async def async_cancel(self, entity_id: str, to_version: str, *, reason: str | None = None) -> None:
         """Cancels auto-install for this exact target version -- callable
         even before a real announcement exists yet (still "waiting", only
         projected, see the panel's own projectedAutoInstallTime), not just
@@ -538,8 +819,10 @@ class InstallManager:
         -- no other change needed for that half of it. `to_version` comes
         from the caller (the version currently shown in the UI), not
         necessarily from an existing PendingAnnouncement, since one might
-        not exist yet."""
-        self._cancelled[entity_id] = to_version
+        not exist yet. `reason` stays None for a plain, manual cancel (the
+        websocket handler/cancel_scheduled_install service both still call
+        this with no reason); only the AI safety check passes one."""
+        self._cancelled[entity_id] = (to_version, reason)
         await self._async_remove(entity_id)
         await self._async_save()
 
@@ -565,7 +848,11 @@ class InstallManager:
         # restart (storage still had it under old_entity_id, which no
         # longer resolves to anything after the rename).
         postponed_moved = relabel_key(self._postponed, old_entity_id, new_entity_id) is not None
-        if pending is not None or cancelled_moved or postponed_moved:
+        # self._ai_check_results is persisted too, same as the three
+        # above (see its own comment): joins this same save condition for
+        # the identical reason postponed_moved was added to it.
+        ai_check_results_moved = relabel_key(self._ai_check_results, old_entity_id, new_entity_id) is not None
+        if pending is not None or cancelled_moved or postponed_moved or ai_check_results_moved:
             await self._async_save()
         # AutoInstallContext carries no entity_id field of its own (only
         # ever looked up via this dict's own key) -- just move it.
@@ -606,8 +893,25 @@ class InstallManager:
             # would otherwise never be visited again, leaving a stale
             # postponed marker in memory forever. Found by code review,
             # 2026-11-02.
-            entity_ids = set(self._coordinator.cache) | set(self._pending) | set(self._postponed)
+            #
+            # self._cancelled/self._ai_check_results included the same way,
+            # found by review, 2026-11-28: once an entity is fully removed
+            # (async_prune_removed_entities pops it out of coordinator.cache,
+            # and it was never in self._pending/self._postponed either),
+            # it would otherwise drop out of this set entirely and never
+            # reach _async_evaluate_one's own stale-entry pruning below
+            # again, leaking both dicts' entries for that entity forever.
+            entity_ids = (
+                set(self._coordinator.cache)
+                | set(self._pending)
+                | set(self._postponed)
+                | set(self._cancelled)
+                | set(self._ai_check_results)
+            )
             self._dirty = False
+            # Reset once per tick, under the same lock, see
+            # self._announce_fire_count's own comment.
+            self._announce_fire_count = 0
             await asyncio.gather(*(self._async_evaluate_one(entity_id, now) for entity_id in entity_ids))
             if self._dirty:
                 await self._async_save()
@@ -754,9 +1058,15 @@ class InstallManager:
         if cached and current_to_version:
             owner_repo_tag = parse_release_url(cached.get("release_url"))
             if owner_repo_tag is not None:
-                required_version = await self._async_min_ha_version(*owner_repo_tag)
-                if required_version is not None and not ha_core_version_satisfies(HA_CORE_VERSION, required_version):
-                    self._postponed[entity_id] = (current_to_version, required_version)
+                # Not reusing required_version from the reactive branch
+                # above: that one's a known-str tuple field, this one's a
+                # fresh, possibly-unresolved lookup, different shapes for
+                # mypy, not just a naming collision.
+                proactive_required_version = await self._async_min_ha_version(*owner_repo_tag)
+                if proactive_required_version is not None and not ha_core_version_satisfies(
+                    HA_CORE_VERSION, proactive_required_version
+                ):
+                    self._postponed[entity_id] = (current_to_version, proactive_required_version)
                     self._dirty = True
                     if entity_id in self._pending:
                         del self._pending[entity_id]
@@ -765,12 +1075,13 @@ class InstallManager:
 
         # A stale cancellation (the entity has since moved to a different
         # target version) has no effect either way -- prune it so it
-        # doesn't linger in storage forever.
-        cancelled_to_version = self._cancelled.get(entity_id)
-        if cancelled_to_version is not None and cancelled_to_version != current_to_version:
-            del self._cancelled[entity_id]
-            cancelled_to_version = None
-            self._dirty = True
+        # doesn't linger in storage forever. Same pruning for the AI safety
+        # check's own non-cancelling result, same "no longer the relevant
+        # version" reasoning, now persisted the same way (see
+        # self._ai_check_results's own comment for why).
+        cancelled_entry = self._prune_if_stale(self._cancelled, entity_id, current_to_version)
+        cancelled_to_version = cancelled_entry[0] if cancelled_entry is not None else None
+        self._prune_if_stale(self._ai_check_results, entity_id, current_to_version)
 
         # cached["auto_install_excluded"] (coordinator.py's own
         # _is_excluded_from_auto_install) covers Core/Supervisor/HAOS too --
@@ -825,9 +1136,17 @@ class InstallManager:
             last_announced=self._recently_announced.get(entity_id),
         )
 
+        # current_to_version is guaranteed non-None in both branches below:
+        # decide_action only ever returns "announce"/"execute" once
+        # is_ready was True, and is_ready only comes back True when cached
+        # was truthy above (the else branch hardcodes it False), which is
+        # exactly the one case current_to_version is a real string instead
+        # of None.
         if action == "announce":
+            assert current_to_version is not None
             await self._async_announce(entity_id, current_to_version, now)
         elif action == "execute":
+            assert current_to_version is not None
             # reason is guaranteed non-None here: decide_action only ever
             # returns "execute" when auto_install_enabled was True, and
             # effective_auto_install_state never returns a True middle
@@ -866,16 +1185,105 @@ class InstallManager:
         # actually runs, e.g. to run its own analysis and decide whether
         # to cancel it via cancel_scheduled_install.
         cached = self._coordinator.cache.get(entity_id)
-        self.hass.bus.async_fire(
-            EVENT_ANNOUNCED,
-            {
-                "entity_id": entity_id,
-                "from_version": cached.get("installed_version") if cached else None,
-                "to_version": to_version,
-                "release_url": cached.get("release_url") if cached else None,
-                "execute_at": announcement.execute_at.isoformat(),
-            },
+        event_data = {
+            "entity_id": entity_id,
+            "from_version": cached.get("installed_version") if cached else None,
+            "to_version": to_version,
+            "release_url": cached.get("release_url") if cached else None,
+            "execute_at": announcement.execute_at.isoformat(),
+        }
+        # Staggered, not fired the instant the state above is set, see
+        # self._announce_fire_count's own comment. Only the event itself
+        # is delayed; the pending state/notification just above already
+        # reflect this announcement immediately, same as before. Dispatched
+        # as its own background task, not awaited inline here: this method
+        # runs inside _async_tick's own asyncio.gather, itself inside
+        # self._lock (see that method's own comment on why that lock must
+        # stay fast). An inline sleep here would hold that same lock for
+        # the whole batch's stagger, reintroducing the exact "Save spins
+        # for a long time" symptom that comment already fixed once. Found
+        # by review, 2026-11-10, before this ever shipped.
+        stagger_delay = self._announce_fire_count * _ANNOUNCE_FIRE_STAGGER_SECONDS
+        self._announce_fire_count += 1
+        if stagger_delay:
+            self.hass.async_create_task(self._async_fire_announced_after_delay(stagger_delay, event_data))
+        else:
+            self._fire_announced(event_data)
+
+    async def _async_fire_announced_after_delay(self, delay: float, event_data: dict[str, Any]) -> None:
+        """The staggered half of _async_announce's own EVENT_ANNOUNCED fire,
+        split into its own detached task so the delay never blocks
+        _async_tick's own lock (see _async_announce's own comment)."""
+        await asyncio.sleep(delay)
+        self._fire_announced(event_data)
+
+    def _fire_announced(self, event_data: dict[str, Any]) -> None:
+        """Fires EVENT_ANNOUNCED itself, then, if an ai_task entity is
+        configured, schedules the AI safety check for the exact same
+        announcement, same window a person gets to cancel by hand
+        (self._rules.announce_wait), on the theory the AI needs exactly
+        that same window and no more. Scheduled as its own detached task,
+        never awaited here: an ai_task call can take several seconds, and
+        this runs from the same places _async_announce itself already
+        can't block (see that method's own lock comment)."""
+        self.hass.bus.async_fire(EVENT_ANNOUNCED, event_data)
+        ai_task_entity_id = self._rules.ai_safety_check_entity_id
+        if ai_task_entity_id and event_data["from_version"] is not None:
+            self.hass.async_create_task(
+                self._async_handle_ai_safety_check(
+                    event_data["entity_id"], event_data["from_version"], event_data["to_version"], ai_task_entity_id
+                )
+            )
+
+    async def _async_handle_ai_safety_check(
+        self, entity_id: str, from_version: str, to_version: str, ai_task_entity_id: str
+    ) -> None:
+        """Runs the AI safety check and reacts to its verdict, scheduled
+        by _fire_announced, never awaited inline there. A "blocked" verdict
+        cancels the install exactly like a manual cancel does (same
+        async_cancel), just with a reason attached; "passed"/"failed" are
+        purely informational, kept only for the timeline's own "Passed the
+        AI safety check"/"AI safety check failed" step (see
+        self._ai_check_results's own comment).
+
+        No deadline of its own tied to the announcement countdown, by
+        design (same fail-open treatment a human who never got around to
+        clicking Cancel in time already gets, nothing AI-specific here).
+        But a "blocked" verdict that only comes back after to_version has
+        already stopped being this entity's own live pending target (the
+        countdown already elapsed and the install ran before the AI
+        finished, or a newer update superseded it in the meantime) is
+        skipped below instead of still calling async_cancel, found by code
+        review: that call has no notion of "too late" on its own, so it
+        would otherwise still record (and briefly show) a "Cancelled by AI
+        safety check" result for a version that's already installed, before
+        _async_evaluate_one's own next-tick pruning (self._cancelled's own
+        comment) quietly removed it again."""
+        result = await async_run_ai_safety_check(
+            self.hass,
+            entity_id=entity_id,
+            update_name=_friendly_name(self.hass, entity_id),
+            from_version=from_version,
+            to_version=to_version,
+            ai_task_entity_id=ai_task_entity_id,
         )
+        if result.status != "blocked":
+            self._ai_check_results[entity_id] = (
+                to_version,
+                result.status,
+                result.reason,
+                result.reason_code,
+                result.notable,
+            )
+            # Own save, not folded into _async_tick's own end-of-tick one:
+            # this runs from a detached background task _fire_announced
+            # creates, outside that tick's own lock/save cycle entirely.
+            await self._async_save()
+            return
+        cached = self._coordinator.cache.get(entity_id)
+        if cached is None or cached["latest_version"] != to_version:
+            return
+        await self.async_cancel(entity_id, to_version, reason=result.reason)
 
     @callback
     def _refresh_pending_notification(self) -> None:
@@ -933,11 +1341,7 @@ class InstallManager:
         # installed anyway.
         await self._async_remove(entity_id)
 
-        state = self.hass.states.get(entity_id)
-        supported_features = state.attributes.get("supported_features", 0) if state else 0
-        service_data: dict[str, Any] = {"entity_id": entity_id}
-        if supported_features & UpdateEntityFeature.BACKUP:
-            service_data["backup"] = True
+        service_data = install_service_data(self.hass, entity_id)
 
         # A no-op ("dispatch") for anything that isn't part of an active
         # multi-device Zigbee rollout, see rollout_manager.py's own
@@ -1032,18 +1436,69 @@ class InstallManager:
         return context
 
     async def async_dispatch_install(self, service_data: dict[str, Any], context: Context | None = None) -> None:
-        """The actual update.install call, serialized against every other
-        one this exact class dispatches at the same time, via self._install_
-        lock (see its own comment for the HACS shared-/tmp/hacs_backup-dir
-        race this exists to prevent). Public, not folded back into _async_
-        run_install's own try block below, so websocket_api.py's manual-
-        install path can route through this same lock too, found live,
-        2026-11-04: a panel "Update all" click (3 manual installs dispatched
-        at once, none of them going through this class at all until now)
-        reproduced the exact same race this lock was already built for,
-        something self._install_lock's own original comment had explicitly,
-        but wrongly, assumed couldn't happen."""
-        async with self._install_lock:
+        """The actual update.install call, serialized via self._install_lock
+        against every other HACS/Marketplace-backed install this exact
+        class dispatches at the same time (see that field's own comment
+        for the shared /tmp/hacs_backup-dir race this exists to prevent).
+        Only a HACS-backed entity actually touches that shared directory,
+        so only those contend for the lock; anything else (an add-on, a
+        device's own firmware, Home Assistant Core/Supervisor/OS) is never
+        held up by this at all, dispatched exactly as its own tier/rollout
+        status already allows.
+
+        Direct user feedback, 2026-11-14: a real "Update all" batch of
+        ordinary add-ons and HACS integrations installed one at a time,
+        every one of them waiting on the same global lock regardless of
+        what it actually was, defeating the whole point of the tier gate's
+        own "safe"-tier concurrency. This lock's own reach had quietly
+        grown from "the two HACS installs that can actually race" to
+        "literally every update this class ever dispatches" without
+        anyone deciding that on purpose, confirmed against v0.17.0's own
+        released source: the exact same lock-and-blocking-call shape.
+        Public, not folded back into _async_run_install's own try block
+        below, so websocket_api.py's manual-install path can route
+        through this same, now correctly-scoped lock too.
+
+        Also the one real funnel every install path (manual, auto, queued
+        rollout) shares at all, exactly why this is also where the
+        firmware-version-table submission for the version about to be left
+        behind gets captured, right before the service call actually
+        changes anything, then submitted as its own background task. See
+        coordinator.py's own snapshot_firmware_version_submission_candidate
+        for why the state read itself can't be part of that background
+        task (found by code review: a detached task could run its own
+        state read at any point during or after the install it was
+        supposed to precede); a no-op for anything that isn't a Zigbee
+        update entity, so unconditionally calling it here for every
+        install costs nothing in practice.
+
+        Being that one funnel is also why rollout_manager.py's own
+        async_wait_for_backup_clear is awaited right here too, found live
+        2026-11-25: a real "Update all" batch fired every entity's own
+        dispatch at once, so each one's own earlier tier-gate check
+        (async_request_install) already cleared before any of them had
+        actually reached Home Assistant Core; none could have seen the
+        backup the first one's install was about to trigger. This is the
+        last point left in the whole dispatch path to catch that."""
+        # nullcontext supports `async with` since Python 3.10 (bpo-41543),
+        # well below HA Core's own much newer minimum -- found by /simplify:
+        # the actual update.install call used to be written out twice here,
+        # once under the lock and once not, with only the lock varying.
+        entity_id = service_data.get("entity_id")
+        if isinstance(entity_id, str):
+            firmware_snapshot = self._coordinator.snapshot_firmware_version_submission_candidate(entity_id)
+            if firmware_snapshot is not None:
+                self.hass.async_create_task(
+                    self._coordinator.async_submit_firmware_version_submission_candidate(entity_id, firmware_snapshot)
+                )
+            # One more backup-lock check, right here, right before the
+            # call that actually matters. See
+            # rollout_manager.py's own async_wait_for_backup_clear for why
+            # the earlier tier-gate check alone isn't enough for a same-
+            # instant batch like "Update all".
+            await self._rollout_manager.async_wait_for_backup_clear(entity_id)
+        lock = self._install_lock if isinstance(entity_id, str) and is_hacs_entity(self.hass, entity_id) else nullcontext()
+        async with lock:
             await self.hass.services.async_call("update", "install", service_data, blocking=True, context=context)
 
     async def _async_run_install(self, entity_id: str, to_version: str, service_data: dict[str, Any]) -> None:

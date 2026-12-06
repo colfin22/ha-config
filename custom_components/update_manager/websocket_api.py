@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 import voluptuous as vol
@@ -30,6 +30,7 @@ from homeassistant.util import dt as dt_util
 _LOGGER = logging.getLogger(__name__)
 
 from .const import (
+    CONF_AI_SAFETY_CHECK_ENTITY_ID,
     CONF_ANNOUNCE_HOURS,
     CONF_ENABLED,
     CONF_EXCLUDED_ENTITIES,
@@ -56,6 +57,7 @@ from .community_verdict import (
 )
 from .community_vote import async_submit_vote
 from .coordinator import (
+    FIRMWARE_SUBMISSION_RECENT_INSTALL_WINDOW,
     excluded_entities_from_options,
     rules_from_options,
     schedule_from_options,
@@ -70,11 +72,15 @@ from .core_blog_notes import (
     post_source_path,
     slugify_heading,
 )
-from .device_identity import resolve_full_identity
+from .device_identity import async_spook_blueprint_info, resolve_device_manufacturer_model, resolve_full_identity
 from .github_release_notes import find_release_by_version, parse_release_url, select_release_range
 from .hacs_identity import ResolvedIdentity, corrected_release_url
 from .install_log_retention import DEFAULT_PAGE_POLICY, entries_to_keep_full_notes
-from .install_manager import auto_install_rules_from_options, failure_reason_for
+from .zigbee import device_for_entity, zigbee2mqtt_device_url
+from .zigbee_ota_index import async_get_zigbee_ota_index
+from .zigbee_ota_release_notes import find_zigbee_ota_release_notes, parse_zigbee_ota_version
+from .install_manager import auto_install_rules_from_options, failure_reason_for, install_service_data
+from .my_votes import Verdict
 from .runtime_data import UpdateManagerData, get_data as _get_data, get_entry as _get_entry
 from .semver import min_ha_version_required, strip_version_prefix
 from .vote_issue_body import REASON_CATEGORIES
@@ -160,6 +166,7 @@ def _handle_updates(hass: HomeAssistant, connection: websocket_api.ActiveConnect
     updates = []
     for entry in data.coordinator.cache.values():
         pending = install_manager.pending_for(entry["entity_id"])
+        ai_check_result = install_manager.ai_check_result(entry["entity_id"], entry["latest_version"])
         updates.append(
             {
                 # export_entry: entry's own cached facts, with status/
@@ -177,6 +184,35 @@ def _handle_updates(hass: HomeAssistant, connection: websocket_api.ActiveConnect
                 # this is what lets the panel's own projectedAutoInstallTime
                 # tell that apart from an untouched one.
                 "auto_install_cancelled": install_manager.is_cancelled(entry["entity_id"], entry["latest_version"]),
+                # None for a plain, manual cancel; the AI safety check's own
+                # short explanation when that's what cancelled it instead,
+                # see install_manager.py's own cancelled_reason docstring.
+                "auto_install_cancel_reason": install_manager.cancelled_reason(
+                    entry["entity_id"], entry["latest_version"]
+                ),
+                # The AI safety check's own non-cancelling outcome
+                # ("passed"/"failed") for this exact jump, or None if it
+                # never ran, see install_manager.py's own ai_check_result
+                # docstring. ai_check_reason_code picks one of a handful of
+                # known, already-translated "failed" sentences the
+                # timeline shows directly (direct user feedback,
+                # 2026-11-27); when it's None, ai_check_reason (an AI's own
+                # free text, or a raw provider error) is only surfaced
+                # through its own "why" info button instead, same as
+                # before.
+                "ai_check_result": ai_check_result[0] if ai_check_result else None,
+                "ai_check_reason": ai_check_result[1] if ai_check_result else None,
+                "ai_check_reason_code": ai_check_result[2] if ai_check_result else None,
+                # Whether a "passed" result's own reason is worth a "why"
+                # button at all, the AI's own call (see
+                # ai_safety_check.py's own AiSafetyCheckResult comment):
+                # its routine-pass reason usually just restates the
+                # timeline's own generic label, not genuinely new
+                # information. Defaults True (show it) when there's no
+                # result at all, matching ai_check_result's own real
+                # default, though the panel never reads this without also
+                # checking ai_check_result/ai_check_reason are set first.
+                "ai_check_notable": ai_check_result[3] if ai_check_result else True,
                 "pending_install": (
                     {
                         "to_version": pending.to_version,
@@ -212,9 +248,17 @@ def _handle_updates(hass: HomeAssistant, connection: websocket_api.ActiveConnect
             # Tier-gate equivalent of rollout_groups above (see
             # rollout_manager.py's own install_tiers.py-driven gate) -- who's
             # currently held back purely by "something less disruptive still
-            # needs to finish first", and who's crossed the stuck threshold
-            # and now shows the wrench badge instead.
+            # needs to finish first" (entity_id -> the specific other
+            # entity_id blocking it, or null), and who's crossed the stuck
+            # threshold and now shows the wrench badge instead.
             "tier_waiting": data.rollout_manager.tier_blocked_entity_ids(),
+            # Subset of tier_waiting's own keys blocked specifically by
+            # Home Assistant's own backup lock, not just "some other
+            # entity still mid-install" -- lets the panel say "waiting
+            # for X's own backup to finish" instead of its more general
+            # "waiting for X to finish" (see tier_blocked_due_to_backup_
+            # entity_ids's own docstring).
+            "tier_waiting_backup": list(data.rollout_manager.tier_blocked_due_to_backup_entity_ids()),
             "stuck": data.rollout_manager.stuck_since_snapshot(),
             # Entities recently observed in_progress, per this module's own
             # periodic tracking (see rollout_manager.py's own
@@ -245,14 +289,57 @@ async def _handle_refresh_community_verdicts(
     install_manager.py's own async_force_reevaluate), found live,
     2026-11-04: without it, this button looked like it refreshed
     everything, but a stale "Scheduled updates" entry still waited for the
-    next periodic timer or unrelated coordinator recompute to clear."""
+    next periodic timer or unrelated coordinator recompute to clear.
+
+    First prunes any entity whose own integration/app has been removed
+    entirely (coordinator.py's own async_prune_removed_entities), found
+    live, 2026-11-28 (issue #20): the reevaluation two calls below reads
+    coordinator.cache as-is, so a stale entry there for an entity that no
+    longer exists at all would otherwise still look perfectly normal to
+    it, pending/postponed state included."""
     data = _get_data(hass)
     if not data:
         connection.send_error(msg["id"], "not_found", "Update Manager isn't set up")
         return
-    await data.coordinator.async_force_refresh_community_verdicts()
+    await data.coordinator.async_prune_removed_entities()
+    # Same "a manual refresh should do both kinds of refresh" intent for
+    # both: the shared firmware-version table and an immediate re-check of
+    # whether anything newly-observed is worth submitting, not waiting for
+    # the next natural coordinator cycle, alongside the community-votes
+    # refresh. Submission itself stays scoped to a recent install though,
+    # found live, 2026-11-25: unscoped, this submitted three unrelated
+    # devices at once, each installed weeks earlier, see
+    # coordinator.py's own async_force_refresh_firmware_versions docstring.
+    # Concurrent, not sequential -- found by /simplify, 2026-12-01: these
+    # two hit independent remote resources (community-votes verdicts vs.
+    # the firmware-version tables) with no data dependency between them.
+    recent_entity_ids = data.install_log.entity_ids_installed_since(
+        dt_util.utcnow() - FIRMWARE_SUBMISSION_RECENT_INSTALL_WINDOW
+    )
+    await asyncio.gather(
+        data.coordinator.async_force_refresh_community_verdicts(),
+        data.coordinator.async_force_refresh_firmware_versions(recent_entity_ids),
+    )
+    # Catches up any already-logged History entry whose from/to real
+    # version wasn't known yet at the time it was first logged, now that
+    # the refresh above may have just learned it -- direct user feedback,
+    # 2026-11-24.
+    await data.install_log.async_backfill_real_versions(data.firmware_version_manager)
+    # One-time repair for an already-logged entry's own release_notes,
+    # broken by a now-fixed tuple-unpacking bug -- see
+    # async_backfill_broken_release_notes's own docstring. Same access
+    # token the live dialog's own GitHub fallback already uses.
+    access_token = await data.github_auth_manager.async_get_valid_access_token()
+    await data.install_log.async_backfill_broken_release_notes(access_token)
     await _async_reconcile_my_votes(hass, data)
     await data.install_manager.async_force_reevaluate()
+    # Same "a manual refresh should also retry what's stale" intent as
+    # every other call above, see install_manager.py's own
+    # async_retry_missing_or_failed_ai_checks docstring (both an entity
+    # that never got a first check at all, and one that explicitly failed
+    # one). Not awaited: each retry is its own detached task, same
+    # reasoning the original check itself already runs by.
+    data.install_manager.async_retry_missing_or_failed_ai_checks()
     connection.send_result(msg["id"])
 
 
@@ -376,6 +463,7 @@ async def async_fetch_github_release_notes(
     this module."""
     parsed = parse_release_url(release_url)
     if parsed is None:
+        _LOGGER.debug("Release notes: %r doesn't look like a GitHub release URL", release_url)
         return None
     owner, repo, tag = parsed
     is_core = owner == "home-assistant" and repo == "core"
@@ -389,12 +477,35 @@ async def async_fetch_github_release_notes(
             async with session.get(
                 f"https://api.github.com/repos/{owner}/{repo}/releases", headers=headers, timeout=10
             ) as response:
+                if response.status != 200:
+                    _LOGGER.debug(
+                        "Release notes: listing %s/%s releases returned %s (auth: %s)",
+                        owner, repo, response.status, bool(access_token),
+                    )
                 if response.status == 200:
                     releases = await response.json()
                     releases = await _async_ensure_releases_present(
                         hass, headers, owner, repo, releases, [v for v in (from_version, to_version) if v]
                     )
+                    # Opportunistic, free side effect of this listing fetch
+                    # we're already making for release notes: every release
+                    # here carries GitHub's own real "prerelease" flag,
+                    # which classify_version_size's own known_prerelease
+                    # parameter can use later, whenever this exact version
+                    # happens to come up again; see
+                    # remember_release_prerelease's own docstring.
+                    runtime_data = _get_data(hass)
+                    if runtime_data is not None:
+                        for release in releases:
+                            runtime_data.coordinator.remember_release_prerelease(
+                                owner, repo, release.get("tag_name", ""), bool(release.get("prerelease"))
+                            )
                     matched = find_release_by_version(releases, to_version) if to_version else None
+                    if to_version and matched is None:
+                        _LOGGER.debug(
+                            "Release notes: %s not found among %s/%s's %d fetched releases",
+                            to_version, owner, repo, len(releases),
+                        )
                     corrected_url = matched.get("html_url") if matched is not None else None
                     if matched is not None:
                         tag = matched.get("tag_name", tag)
@@ -416,27 +527,39 @@ async def async_fetch_github_release_notes(
                     # release a second time whenever from_version was absent,
                     # or its own compile attempt above found nothing usable.
                     if matched is not None:
-                        matched_tag = matched.get("tag_name", tag)
-                        notes = await _async_core_aware_section(hass, is_core, matched_tag, matched.get("body"))
-                        return (owner, repo, notes, corrected_url)
+                        return await _async_single_release_result(hass, is_core, owner, repo, matched, tag, corrected_url)
         except Exception:
-            pass
+            _LOGGER.debug("Release notes: listing %s/%s releases raised", owner, repo, exc_info=True)
 
     try:
         async with session.get(
             f"https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}", headers=headers, timeout=10
         ) as response:
             if response.status != 200:
+                _LOGGER.debug(
+                    "Release notes: single-tag fetch for %s/%s@%s returned %s (auth: %s)",
+                    owner, repo, tag, response.status, bool(access_token),
+                )
                 return (owner, repo, None, None)
             data = await response.json()
     except Exception:
+        _LOGGER.debug("Release notes: single-tag fetch for %s/%s@%s raised", owner, repo, tag, exc_info=True)
         return (owner, repo, None, None)
     # Same "## {tag_name}" heading (and Core .0 intro-substitution) treatment
     # as the matched-release path above, for the same reason -- this is
     # reached whenever from_version/to_version were both absent, or the
     # listing fetch above failed.
-    notes = await _async_core_aware_section(hass, is_core, data.get("tag_name", tag), data.get("body"))
-    return (owner, repo, notes, None)
+    return await _async_single_release_result(hass, is_core, owner, repo, data, tag, None)
+
+
+async def _async_single_release_result(
+    hass: HomeAssistant, is_core: bool, owner: str, repo: str, release: dict[str, Any], tag: str, corrected_url: str | None
+) -> tuple[str, str, str | None, str | None]:
+    """(owner, repo, notes, corrected_url) for a single already-fetched release dict -- shared by
+    async_fetch_github_release_notes's own matched-release path and its single-tag fallback, which
+    both used to build this same tuple independently."""
+    notes = await _async_core_aware_section(hass, is_core, release.get("tag_name", tag), release.get("body"))
+    return (owner, repo, notes, corrected_url)
 
 
 async def _async_ensure_releases_present(
@@ -649,6 +772,105 @@ async def _handle_core_announcement(hass: HomeAssistant, connection: websocket_a
     connection.send_result(msg["id"], result)
 
 
+@websocket_api.require_admin
+@websocket_api.async_response
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "update_manager/spook_blueprint_source",
+        vol.Required("entity_id"): str,
+    }
+)
+async def _handle_spook_blueprint_source(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    info = await async_spook_blueprint_info(hass, msg["entity_id"])
+    connection.send_result(
+        msg["id"],
+        {
+            "source_url": info.source_url if info else None,
+            "list_url": info.list_url if info else None,
+            # Not info.count: SpookBlueprintInfo deliberately doesn't use
+            # that name for its own count field (NamedTuple's own built-in
+            # .count(value) method already claims it, see that class's own
+            # docstring). info.count here silently returned that bound
+            # method object instead of a number, which can't be JSON-
+            # serialized, so this whole command failed every single time.
+            # Found live, 2026-11-10: a History dialog's own menu stayed
+            # stuck on "About" only, no Repository/Automations items, for
+            # exactly this reason.
+            "count": info.usage_count if info else None,
+            "blueprint_domain": info.blueprint_domain if info else None,
+        },
+    )
+
+
+@callback
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "update_manager/device_identity",
+        vol.Required("entity_id"): str,
+    }
+)
+def _handle_device_identity(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    device = device_for_entity(hass, msg["entity_id"])
+    manufacturer_model = resolve_device_manufacturer_model(hass, device) if device else None
+    connection.send_result(
+        msg["id"],
+        {
+            "manufacturer": manufacturer_model[0] if manufacturer_model else None,
+            "model": manufacturer_model[1] if manufacturer_model else None,
+            "zigbee2mqtt_url": zigbee2mqtt_device_url(hass, device) if device else None,
+        },
+    )
+
+
+@websocket_api.require_admin
+@websocket_api.async_response
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "update_manager/zigbee_ota_release_notes",
+        vol.Required("entity_id"): str,
+    }
+)
+async def _handle_zigbee_ota_release_notes(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+) -> None:
+    """Last-resort fallback for the update-detail dialog's release-notes
+    section, when neither the entity's own notes nor the GitHub fallback
+    had anything (Zigbee2MQTT in particular never surfaces its own
+    OTA-check release notes through the generic MQTT update entity at all
+    -- see zigbee_ota_release_notes.py's own module docstring for the full
+    reasoning and the exact-match-only rule this never deviates from).
+
+    Deliberately not gated on "is this a Zigbee2MQTT device" (or Zigbee at
+    all) -- find_zigbee_ota_release_notes' own exact-match rule is already
+    the real safety net, and it's a cheap no-op by construction for any
+    entity that doesn't carry a matching model_id/latest_version pair:
+    ZHA's own device registry entries never set model_id at all (confirmed
+    against the real zha library, only plain model), and anything whose
+    latest_version isn't a bare integer string (every non-Zigbee-OTA
+    entity: Shelly's/HACS's/Core's own version strings are never that)
+    fails the int() parse below before the index is even fetched. The
+    panel calls this unconditionally as its own final fallback, regardless
+    of entity type, relying on exactly that."""
+    entity_id = msg["entity_id"]
+    device = device_for_entity(hass, entity_id)
+    if device is None:
+        connection.send_result(msg["id"], {"release_notes": None, "source_url": None})
+        return
+    state = hass.states.get(entity_id)
+    from_version = parse_zigbee_ota_version(state.attributes.get("installed_version")) if state else None
+    to_version = parse_zigbee_ota_version(state.attributes.get("latest_version")) if state else None
+    index = await async_get_zigbee_ota_index(hass)
+    match = find_zigbee_ota_release_notes(index, device.manufacturer, device.model_id, from_version, to_version)
+    connection.send_result(
+        msg["id"],
+        {
+            "release_notes": match.release_notes if match else None,
+            "source_url": match.source_url if match else None,
+        },
+    )
+
+
 @callback
 @websocket_api.require_admin
 @websocket_api.websocket_command(
@@ -703,6 +925,32 @@ def _handle_install_log(hass: HomeAssistant, connection: websocket_api.ActiveCon
 @websocket_api.async_response
 @websocket_api.websocket_command(
     {
+        vol.Required("type"): "update_manager/patch_history_release_notes",
+        vol.Required("entity_id"): str,
+        vol.Required("to_version"): str,
+        vol.Required("release_notes"): str,
+    }
+)
+async def _handle_patch_history_release_notes(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+) -> None:
+    """Temporary: see InstallLog.async_patch_release_notes's own docstring
+    and TODO-CLAUDE.md. Called by the panel right after its own
+    History-entry expand already fetched real notes live to repair a
+    bare-owner-name entry it noticed on screen -- this just makes that
+    fetch's result stick for next time too, instead of only that render."""
+    data = _get_data(hass)
+    if not data:
+        connection.send_error(msg["id"], "not_found", "Update Manager isn't set up")
+        return
+    await data.install_log.async_patch_release_notes(msg["entity_id"], msg["to_version"], msg["release_notes"])
+    connection.send_result(msg["id"])
+
+
+@websocket_api.require_admin
+@websocket_api.async_response
+@websocket_api.websocket_command(
+    {
         vol.Required("type"): "update_manager/cancel_pending_install",
         vol.Required("entity_id"): str,
         # The version to cancel auto-install for -- required, not read off
@@ -720,6 +968,35 @@ async def _handle_cancel_pending_install(
         connection.send_error(msg["id"], "not_found", "Update Manager isn't set up")
         return
     await data.install_manager.async_cancel(msg["entity_id"], msg["to_version"])
+    connection.send_result(msg["id"])
+
+
+@websocket_api.require_admin
+@websocket_api.async_response
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "update_manager/retry_ai_check",
+        vol.Required("entity_id"): str,
+        # Required, same "pin to the exact jump the dialog showed" reasoning
+        # cancel_pending_install's own to_version already documents -- a
+        # stale dialog's own click is simply a no-op server-side (see
+        # install_manager.py's own async_retry_ai_check) rather than
+        # retrying whatever jump happens to be live by the time this lands.
+        vol.Required("to_version"): str,
+    }
+)
+async def _handle_retry_ai_check(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """The panel's own per-entity "Try again" button, next to a failed AI
+    safety check in that one entity's own timeline -- awaited all the way
+    through (see install_manager.py's own async_retry_ai_check docstring),
+    unlike every other AI-check trigger in this module: the button itself
+    is a ha-progress-button that shows a spinner for exactly this long,
+    then re-reads the real result, direct user feedback, 2026-12-03."""
+    data = _get_data(hass)
+    if not data:
+        connection.send_error(msg["id"], "not_found", "Update Manager isn't set up")
+        return
+    await data.install_manager.async_retry_ai_check(msg["entity_id"], msg["to_version"])
     connection.send_result(msg["id"])
 
 
@@ -846,11 +1123,33 @@ async def _async_run_manual_install(
 @websocket_api.require_admin
 @websocket_api.async_response
 @websocket_api.websocket_command(
-    {
-        vol.Required("type"): "update_manager/install",
-        vol.Required("entity_id"): str,
-        vol.Optional("backup"): bool,
-    }
+    vol.All(
+        vol.Schema(
+            {
+                vol.Required("type"): "update_manager/install",
+                vol.Required("entity_id"): str,
+            },
+            # A `backup` flag used to be a real, accepted (if ignored, see
+            # this handler's own docstring) field here, removed 2026-11-18
+            # once this was found to always decide the real value itself.
+            # Without extra=vol.REMOVE_EXTRA, any caller still sending one
+            # (a stale cached panel.js bundle, or a script/automation
+            # calling this websocket command directly, it's require_admin
+            # but otherwise unrestricted) now gets a hard validation
+            # failure on a call that used to succeed -- found by
+            # /code-review. Quietly dropped instead, same as
+            # save_settings' own established precedent just below for an
+            # unknown settings key. The outer vol.All(...) isn't optional
+            # here (unlike a bare vol.Schema(...)) -- HA's own
+            # websocket_command decorator reads schema.validators[0] to
+            # find the command's own "type", which only a vol.All wrapper
+            # exposes; a bare vol.Schema has no such attribute and breaks
+            # this integration's own import entirely (found live,
+            # 2026-11-24, confirmed via the real traceback: AttributeError,
+            # 'Schema' object has no attribute 'validators').
+            extra=vol.REMOVE_EXTRA,
+        )
+    )
 )
 async def _handle_install(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
     """Explicit, user-initiated install (the panel's own Install button) --
@@ -876,7 +1175,15 @@ async def _handle_install(hass: HomeAssistant, connection: websocket_api.ActiveC
     the wrong way around -- a bare async_create_task with no try/except at
     all around it, so a real failure here just vanished into HA's own
     generic unhandled-task-exception log, no Update Manager context, no
-    notification, nothing."""
+    notification, nothing.
+
+    Requests a backup under the exact same condition install_manager.py's
+    own _async_execute does (the entity's own supported_features includes
+    UpdateEntityFeature.BACKUP), not a frontend-supplied flag. Found live,
+    2026-11-18: the panel never actually sent one (update-manager-panel.js's
+    own Update all/Install call only ever passes entity_id), so this always
+    evaluated to no backup at all, for every entity, regardless of what it
+    supports."""
     entity_id = msg["entity_id"]
     data = _get_data(hass)
     if data:
@@ -884,9 +1191,7 @@ async def _handle_install(hass: HomeAssistant, connection: websocket_api.ActiveC
     state = hass.states.get(entity_id)
     if state is not None and state.attributes.get("skipped_version"):
         await hass.services.async_call("update", "clear_skipped", {"entity_id": entity_id}, blocking=True)
-    service_data: dict[str, Any] = {"entity_id": entity_id}
-    if msg.get("backup"):
-        service_data["backup"] = True
+    service_data = install_service_data(hass, entity_id)
 
     # This connection's own user, not the default, fresh, contextless
     # Context HA would otherwise create for a service call made from backend
@@ -1037,7 +1342,18 @@ def _handle_get_settings(hass: HomeAssistant, connection: websocket_api.ActiveCo
                 vol.Required(CONF_MEDIUM_AUTO_INSTALL): bool,
                 vol.Required(CONF_LARGE_WAIT_DAYS): vol.All(vol.Coerce(int), vol.Range(min=0, max=365)),
                 vol.Required(CONF_LARGE_AUTO_INSTALL): bool,
-                vol.Required(CONF_ANNOUNCE_HOURS): vol.All(vol.Coerce(int), vol.Range(min=1, max=336)),
+                # min=0, not 1: issue #19, 0 means skip the notice and
+                # install as soon as it's otherwise allowed (announcer.py's
+                # own decide_action).
+                vol.Required(CONF_ANNOUNCE_HOURS): vol.All(vol.Coerce(int), vol.Range(min=0, max=336)),
+                # None/"" = feature off entirely, the default. No schema-
+                # level domain check (no precedent for that anywhere in
+                # this file, see const.py's own comment); the panel's
+                # entity: {filter: {domain: "ai_task"}} selector is the
+                # first line of defense, a stale/removed entity otherwise
+                # just fails open the same way a missing ai_task result
+                # already does (ai_safety_check.py).
+                vol.Required(CONF_AI_SAFETY_CHECK_ENTITY_ID): vol.Any(None, str),
                 vol.Required(CONF_EXCLUDED_ENTITIES): [str],
                 vol.Required(CONF_WHITELISTED_ENTITIES): [str],
                 vol.Required(CONF_HIDE_POSTPONED): bool,
@@ -1116,6 +1432,19 @@ def _handle_github_link_status(hass: HomeAssistant, connection: websocket_api.Ac
 
 @websocket_api.require_admin
 @websocket_api.async_response
+@websocket_api.websocket_command({vol.Required("type"): "update_manager/voter_stats"})
+async def _handle_voter_stats(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """None whenever there's nothing to show (not linked, or genuinely
+    never voted, see community-votes' own analysis/README.md). The panel
+    treats both the same way, no voter stats section at all."""
+    data = _get_data(hass)
+    username = data.github_auth_manager.linked_username if data else None
+    stats = await data.voter_stats_manager.async_get_stats(username) if data and username else None
+    connection.send_result(msg["id"], stats)
+
+
+@websocket_api.require_admin
+@websocket_api.async_response
 @websocket_api.websocket_command({vol.Required("type"): "update_manager/github_unlink"})
 async def _handle_github_unlink(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
     data = _get_data(hass)
@@ -1165,7 +1494,7 @@ def _from_version_for_version(hass: HomeAssistant, data: UpdateManagerData, enti
     return None
 
 
-def _resolve_identity_for_version(
+async def _resolve_identity_for_version(
     hass: HomeAssistant, data: UpdateManagerData, entity_id: str, version: str
 ) -> ResolvedIdentity | None:
     """_release_url_for_version + _from_version_for_version +
@@ -1180,7 +1509,7 @@ def _resolve_identity_for_version(
     from_version = _from_version_for_version(hass, data, entity_id, version)
     if from_version is None:
         return None
-    return resolve_full_identity(hass, entity_id, release_url, version, from_version)
+    return await resolve_full_identity(hass, entity_id, release_url, version, from_version)
 
 
 async def _async_resolve_my_verdict(hass: HomeAssistant, data: UpdateManagerData, identity: ResolvedIdentity) -> str | None:
@@ -1202,10 +1531,44 @@ async def _async_resolve_my_verdict(hass: HomeAssistant, data: UpdateManagerData
     username = data.github_auth_manager.linked_username
     if not username:
         return None
-    my_verdict = await async_fetch_my_vote(hass, identity, username)
+    # async_fetch_my_vote reads a raw string straight off community-votes'
+    # own real data, typed as plain str (not Verdict) since nothing
+    # guarantees it's actually one of the two known values, narrowed
+    # here instead of trusting it blindly, same "don't believe external
+    # data without checking" reasoning this project already applies
+    # elsewhere.
+    fetched_verdict = await async_fetch_my_vote(hass, identity, username)
+    # An if-statement, not a ternary: mypy's own narrowing for an "in" check
+    # against a tuple of literals only reliably applies inside a real
+    # branch, not a conditional expression's own two sides.
+    if fetched_verdict in ("healthy", "problematic"):
+        # The cast is safe exactly because of the check just above --
+        # mypy's own "in" narrowing against a tuple of literals doesn't
+        # narrow a plain str all the way to the matching Literal type on
+        # its own, only rules out None.
+        my_verdict = cast(Verdict, fetched_verdict)
+    else:
+        my_verdict = None
     if my_verdict is not None:
         await data.my_votes_manager.async_remember(identity.jump_key, my_verdict)
     return my_verdict
+
+
+def _is_own_repo(identity: ResolvedIdentity | None, username: str | None) -> bool:
+    """Whether username (the linked GitHub account) is identity's own repo
+    owner -- shared by _handle_vote's own is_own_repo_healthy_vote and
+    _handle_verdict_for_version's own own_repo (found by /simplify review:
+    both independently repeated this exact owner_repo/username comparison).
+    owner_repo is only ever set for the "hacs" identity category (see
+    hacs_identity.py); a blueprint identity's own blueprint_identity isn't
+    checked here, matching process-vote.yml's own "hacs only" asymmetric-
+    weight rule this mirrors."""
+    return bool(
+        identity is not None
+        and identity.owner_repo
+        and username
+        and identity.owner_repo.split("/", 1)[0].lower() == username.lower()
+    )
 
 
 @websocket_api.require_admin
@@ -1230,7 +1593,7 @@ async def _handle_verdict_for_version(hass: HomeAssistant, connection: websocket
     # "can never be rated" look identical as a bare null verdict otherwise.
     # The panel uses this to hide vote controls entirely for these, instead
     # of offering a button that would always fail.
-    identity = _resolve_identity_for_version(hass, data, msg["entity_id"], msg["version"])
+    identity = await _resolve_identity_for_version(hass, data, msg["entity_id"], msg["version"])
     # Deliberately always the uncached fetch, never CommunityVerdictManager's
     # own time-cached entry (tried once, reverted live 2026-07-22): that
     # cache is fine for the passive Updates-tab badge, up to an hour stale
@@ -1286,15 +1649,33 @@ async def _handle_verdict_for_version(hass: HomeAssistant, connection: websocket
             if data.my_votes_manager.is_stale(identity.jump_key, _STALE_VOTE_GRACE_PERIOD):
                 await data.my_votes_manager.async_forget(identity.jump_key)
                 my_verdict = None
+        # Already paid for a genuinely live, uncached fetch above (see this
+        # handler's own docstring for why) -- shares that same answer with
+        # the row's own badge too instead of throwing it away once this
+        # dialog closes, direct user feedback, 2026-12-04. Gated on
+        # fetch_ok: a transient failure already falls back to EMPTY_VERDICT_RESULT-
+        # shaped zeros above, which would otherwise overwrite a perfectly
+        # good existing cache entry with a wrong "nobody's voted" one.
+        if fetch_ok:
+            data.coordinator.patch_cached_community_verdict(
+                msg["entity_id"], msg["version"], verdict, trusted_vote, trusted_voters_matched
+            )
     else:
         verdict, other_jumps, trusted_vote, trusted_voters_matched, problematic_reasons, my_reason, _, _ = EMPTY_VERDICT_RESULT
         my_verdict = None
+    # A vote on your own repo is still accepted (see _handle_vote's own
+    # is_own_repo_healthy_vote), but it never moves the public tally, so
+    # the Updates-tab vote-nudge (its own _scanVoteNudgeCandidates) uses
+    # this to skip offering these at all -- nudging someone to vote on
+    # their own release is pointless.
+    own_repo = _is_own_repo(identity, username)
     connection.send_result(
         msg["id"],
         {
             "verdict": verdict,
             "identifiable": identity is not None,
             "my_verdict": my_verdict,
+            "own_repo": own_repo,
             # Every other jump landing on this same destination version
             # (direct user feedback, 2026-07-24), my own jump excluded --
             # "verdict"/"my_verdict" above already are my own jump, always
@@ -1359,7 +1740,7 @@ async def _handle_vote(hass: HomeAssistant, connection: websocket_api.ActiveConn
         connection.send_error(msg["id"], "not_found", "Update Manager isn't set up")
         return
 
-    identity = _resolve_identity_for_version(hass, data, msg["entity_id"], msg["version"])
+    identity = await _resolve_identity_for_version(hass, data, msg["entity_id"], msg["version"])
     if identity is None:
         connection.send_error(msg["id"], "not_identifiable", "This update can't be identified for voting yet")
         return
@@ -1415,12 +1796,7 @@ async def _handle_vote(hass: HomeAssistant, connection: websocket_api.ActiveConn
     # 2026-07-30: a repo owner voting healthy on their own release saw
     # "0 healthy" right after "Thanks for your vote!" with no explanation.
     linked_username = data.github_auth_manager.linked_username
-    is_own_repo_healthy_vote = bool(
-        msg["verdict"] == "healthy"
-        and identity.owner_repo
-        and linked_username
-        and identity.owner_repo.split("/", 1)[0].lower() == linked_username.lower()
-    )
+    is_own_repo_healthy_vote = msg["verdict"] == "healthy" and _is_own_repo(identity, linked_username)
     connection.send_result(
         msg["id"], {"updated": is_vote_update, "own_repo_healthy_vote": is_own_repo_healthy_vote}
     )
@@ -1437,8 +1813,13 @@ def async_setup_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _handle_refresh_community_verdicts)
     websocket_api.async_register_command(hass, _handle_github_release_notes)
     websocket_api.async_register_command(hass, _handle_core_announcement)
+    websocket_api.async_register_command(hass, _handle_spook_blueprint_source)
+    websocket_api.async_register_command(hass, _handle_device_identity)
+    websocket_api.async_register_command(hass, _handle_zigbee_ota_release_notes)
     websocket_api.async_register_command(hass, _handle_install_log)
+    websocket_api.async_register_command(hass, _handle_patch_history_release_notes)
     websocket_api.async_register_command(hass, _handle_cancel_pending_install)
+    websocket_api.async_register_command(hass, _handle_retry_ai_check)
     websocket_api.async_register_command(hass, _handle_force_ready)
     websocket_api.async_register_command(hass, _handle_cancel_queued)
     websocket_api.async_register_command(hass, _handle_install)
@@ -1449,6 +1830,7 @@ def async_setup_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _handle_save_settings)
     websocket_api.async_register_command(hass, _handle_github_link_start)
     websocket_api.async_register_command(hass, _handle_github_link_status)
+    websocket_api.async_register_command(hass, _handle_voter_stats)
     websocket_api.async_register_command(hass, _handle_github_unlink)
     websocket_api.async_register_command(hass, _handle_vote)
     websocket_api.async_register_command(hass, _handle_verdict_for_version)

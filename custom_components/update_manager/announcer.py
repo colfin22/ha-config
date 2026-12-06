@@ -40,6 +40,10 @@ class AutoInstallRules(NamedTuple):
     medium_auto_install: bool
     large_auto_install: bool
     announce_wait: timedelta
+    # None = feature off entirely (the default). Only ever consulted once
+    # EVENT_ANNOUNCED has actually fired, same window a person gets to
+    # cancel by hand. decide_action itself has no notion of this at all.
+    ai_safety_check_entity_id: str | None = None
 
 
 class AutoInstallContext(NamedTuple):
@@ -156,9 +160,32 @@ def effective_auto_install_state(
         return True, True, "whitelist"
     if trusted_vote == "healthy":
         return True, True, "trusted_voter"
-    if community_problematic_count > 0:
+    if community_blocks_auto_install(trusted_vote, community_problematic_count, auto_install_whitelisted):
         return is_ready, False, None
     return is_ready, size_enabled, ("rules" if size_enabled else None)
+
+
+def community_blocks_auto_install(
+    trusted_vote: str | None, community_problematic_count: int, auto_install_whitelisted: bool
+) -> bool:
+    """Whether the community aspect alone, ignoring status/size/
+    exclusion/native-auto-update (which effective_auto_install_state above
+    already handles on its own), would block auto-install for this
+    version. Same whitelist > trusted-healthy > problematic-count
+    precedence as that function's own body, factored out here since
+    coordinator.py needs just this one narrow fact for every cached entry
+    (exposed to the panel as held_back_by_community), not that function's
+    own wider eligibility verdict. Previously duplicated client-side,
+    update-manager-panel.js's own communityBlocksAutoInstall, found by
+    code review, 2026-07-29. That duplication itself produced two real
+    bugs before this, a list-vs-dialog contradiction and an "Open update"
+    button that stayed accent-colored during a held-back state it
+    shouldn't have."""
+    if auto_install_whitelisted:
+        return False
+    if trusted_vote == "healthy":
+        return False
+    return community_problematic_count > 0
 
 
 def needs_manual_action(
@@ -228,7 +255,12 @@ def decide_action(
     installable: bool,
     existing: PendingAnnouncement | None,
     cancelled_to_version: str | None,
-    current_to_version: str,
+    # str | None, not plain str: a caller's own cache lookup can come back
+    # empty (an entity postponed for a too-old HA Core version, then
+    # dropped from the cache entirely, see install_manager.py's own
+    # _async_evaluate_one), and this is only ever compared against for
+    # equality below, never dereferenced as a real version string.
+    current_to_version: str | None,
     now: datetime,
     announce_wait: timedelta,
     instant: bool = False,
@@ -257,8 +289,8 @@ def decide_action(
     reading those two settings would expect.
 
     `instant` (True only for a whitelisted entity, see
-    effective_auto_install_state's own `auto_install_whitelisted`) is the
-    one deliberate exception to the normal announce-then-wait sequencing:
+    effective_auto_install_state's own `auto_install_whitelisted`) is one
+    deliberate exception to the normal announce-then-wait sequencing:
     skips straight to "execute" once ready/enabled/installable and not
     explicitly cancelled, with no announcement to begin with -- the entire
     point of naming an entity "always auto-update" is installing it the
@@ -271,6 +303,13 @@ def decide_action(
     own backoff after a hard failure already put a record there -- a
     whitelisted entity backs off exactly like a normal one once it's
     actually failed once, it just never announces *before* a first attempt.
+
+    `announce_wait <= timedelta(0)` is the other exception, same
+    "execute" skip as `instant` and checked alongside it: issue #19's own
+    request, a user who wants no cancel-window notification at all, not
+    just a shorter one. Both schemas below this module used to reject 0
+    outright (min=1); this is the one spot that actually gives it a
+    distinct meaning now that they allow it through.
 
     master_enabled (the global pause switch, const.py's CONF_ENABLED) is
     deliberately its own parameter, not folded into auto_install_enabled --
@@ -324,7 +363,7 @@ def decide_action(
             return "remove"
         return "execute" if now >= existing.execute_at else "none"
 
-    if instant:
+    if instant or announce_wait <= timedelta(0):
         return "execute"
 
     if (

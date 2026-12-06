@@ -41,7 +41,14 @@ from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from homeassistant.components import persistent_notification
+from homeassistant.components.backup import async_get_manager
+# BackupManagerState is never re-exported from the package root (confirmed
+# against both dev and master), only async_get_manager is.
+from homeassistant.components.backup.manager import BackupManagerState
+from homeassistant.components.update import UpdateEntityFeature
 from homeassistant.core import Context, HomeAssistant, State, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
@@ -49,7 +56,7 @@ from homeassistant.util import dt as dt_util
 
 from .announcer import AutoInstallContext
 from .const import DOMAIN, localized_strings
-from .coordinator import UpdateManagerCoordinator
+from .coordinator import UpdateManagerCoordinator, home_assistant_component_for_entity
 from .entity_rename import relabel_key
 from .install_tiers import FIRST_GATED_RANK, TIER_RANK, tier_for_entity
 from .semver import min_ha_version_required
@@ -160,6 +167,16 @@ _STALL_WINDOW = timedelta(minutes=15)
 
 _RECHECK_INTERVAL = timedelta(seconds=30)
 
+# How long a self._recently_manual record stays eligible to match, now that
+# it's persisted (2026-11-10) and so no longer automatically wiped by the
+# next restart. Generous on purpose: a real install (a HACS download, a
+# firmware flash) can take a while, and Home Assistant Core's own update
+# specifically needs this to survive the restart it causes to finish. Not
+# so long that a stalled/never-completed install's own stale record risks
+# matching some much later, unrelated install that happens to land on the
+# same to_version.
+_MANUAL_RECORD_MAX_AGE = timedelta(hours=1)
+
 # How long a freshly-dispatched queue front gets before _async_recheck_
 # queue_fronts is allowed to conclude it's stalled at all -- found live,
 # 2026-08-10, after two Zigbee updates ended up installing at the same
@@ -192,6 +209,53 @@ _FRONT_GRACE = timedelta(seconds=60)
 # (_RECHECK_INTERVAL), not continuously -- needs to comfortably span
 # several ticks, not just bridge one continuous check.
 _RECENTLY_INSTALLING_GRACE = timedelta(minutes=2)
+
+# How long _counts_as_blocking trusts a just-decided "dispatch" verdict
+# (_InFlightInstall.dispatch_requested_at) as equivalent to a real
+# in_progress=True, before falling back to the real attribute alone.
+# update.install itself always runs as its own detached background task
+# (never awaited by the handler that decided to dispatch it, see
+# websocket_api.py's own _handle_install/_async_run_manual_install), so
+# in_progress can take a genuine moment to actually turn true after that
+# decision -- the tier gate's own cross-entity mutex check otherwise has
+# a real window where a second, concurrently-evaluated request sees
+# "nothing in_progress yet" and wrongly proceeds alongside the first.
+# Only ever needs to bridge that one scheduling gap, not a real install's
+# own duration, so this stays short and deliberately separate from
+# _FRONT_GRACE/_RECENTLY_INSTALLING_GRACE above, which both cover
+# unrelated, much longer-lived concerns.
+_DISPATCH_GRACE = timedelta(seconds=5)
+
+# How long Home Assistant Core's own install waits for an already-installing
+# "safe"-tier entity (ordinary integration/add-on/card updates, Marketplace
+# included) before giving up on waiting and proceeding anyway (see
+# _pending_safe_tier_entity below). Originally Marketplace-only: that
+# install's own download/extract runs inside Core's own process, so a Core
+# restart landing on it mid-air is the same real risk as a ZHA Zigbee OTA
+# transfer, just usually over in seconds rather than minutes. Broadened to
+# every "safe"-tier entity, direct user feedback, 2026-11-24: confirmed
+# live, Home Assistant's own update flow pauses every other install
+# system-wide while a backup is in progress ("Home Assistant is creating a
+# backup, so updates are paused until it finishes"), and Core's own install
+# is exactly what triggers that backup -- so an ordinary app update
+# dispatched right alongside Core, not sharing Core's process at all, still
+# gets cut short by HA's own backup lock, a real, observed failure this
+# tier system didn't cover before. Deliberately capped, unlike the ZHA/Core
+# mutex (which waits however long it takes): a stuck in_progress (a real,
+# confirmed Marketplace bug, see CHANGELOG.md's 2026-08 "installing spinner
+# forever" entry, not ruled out for every other integration either) has no
+# timeout of its own, only a much later Repair issue a human still has to
+# act on. Blocking Core's own update on that indefinitely would be worse
+# than the rare case this cap trades away: occasionally letting a
+# genuinely slow (not stuck) "safe"-tier install get cut off by Core's
+# restart (or HA's own backup pause) after all.
+_CORE_SAFE_TIER_WAIT_CAP = timedelta(minutes=3)
+
+# How often async_wait_for_backup_clear re-checks Home Assistant's own
+# backup lock while it's actively waiting. Cheap (a local state read, no
+# network), so a short interval costs nothing and keeps the wait feeling
+# responsive once the backup actually clears.
+_LATE_BACKUP_WAIT_POLL = timedelta(seconds=2)
 
 
 def _serialize_context(context: AutoInstallContext | None) -> dict[str, Any] | None:
@@ -274,7 +338,12 @@ class _InFlightInstall:
     own comment and recently_installing_entity_ids below) -- a separate,
     purely additive record, never consulted by the stall-detection logic
     above. force_cleared: the manual "stop waiting" override (Repair issue
-    fix-flow, or the panel's own dialog button)."""
+    fix-flow, or the panel's own dialog button). dispatch_requested_at:
+    when async_request_install last decided "dispatch" for this entity,
+    bridging the real in_progress attribute's own brief delay in actually
+    turning true (see _DISPATCH_GRACE's own comment). A separate,
+    short-lived signal _counts_as_blocking also consults, cleared once
+    the real attribute catches up or the grace window itself expires."""
 
     front_since: datetime | None = None
     started_at: datetime | None = None
@@ -282,6 +351,7 @@ class _InFlightInstall:
     progress_last_increase_at: datetime | None = None
     last_true_at: datetime | None = None
     force_cleared: bool = False
+    dispatch_requested_at: datetime | None = None
 
 
 class _QueuedEntry:
@@ -354,6 +424,25 @@ class RolloutManager:
         # instead once the tier gate actually clears (see
         # _async_dispatch_past_tier_gate).
         self._tier_blocked: dict[str, _QueuedEntry] = {}
+        # entity_id currently inside async_wait_for_backup_clear's own wait
+        # loop, a *second*, later backup-lock check, right before
+        # install_manager.py's own async_dispatch_install actually calls
+        # update.install, closing the race a same-instant batch (e.g.
+        # "Update all") opens: every entity's own earlier tier-gate check
+        # (_tier_blocking_entity, feeding self._tier_blocked above) can run
+        # before any of them has actually started, so none of them yet see
+        # the backup the first one is about to trigger. Deliberately not a
+        # _QueuedEntry/self._tier_blocked entry, this runs well past this
+        # module's own queueing/dedup bookkeeping (to_version/context
+        # aren't even available this deep in the dispatch funnel), so a
+        # plain, unpersisted set is simplest; not persisted across a
+        # restart either, same reasoning as self._in_flight below (the
+        # dispatch task doing the actual waiting is gone too, in that
+        # case, nothing left to resume). Joined into tier_blocked_entity_ids/
+        # tier_blocked_due_to_backup_entity_ids below so the panel shows
+        # the exact same "Waiting for X to finish backing up" wording for
+        # this later check, no separate panel wiring needed.
+        self._late_backup_wait: set[str] = set()
         # entity_id -> _InFlightInstall, this module's own consolidated
         # per-entity bookkeeping for a currently (or recently) attempted
         # install -- see that dataclass's own docstring. Deliberately not
@@ -454,7 +543,15 @@ class RolloutManager:
         # EVENT_CALL_SERVICE listener that populates it has no way to know
         # which version was being installed at request time, only who
         # requested it.
-        self._recently_manual: dict[str, tuple[str | None, str | None]] = {}
+        # Third element: when this was recorded (isoformat), added
+        # alongside persistence below (2026-11-10). Without this, a
+        # record whose matching completion is never actually observed
+        # (an install that silently stalls, say) would now sit here
+        # forever across every future restart instead of being wiped by
+        # the next one, risking a wrong match against some much later,
+        # unrelated install that happens to land on the same to_version.
+        # _MANUAL_RECORD_MAX_AGE below bounds that.
+        self._recently_manual: dict[str, tuple[str | None, str | None, str]] = {}
 
     def _in_flight_entry(self, entity_id: str) -> _InFlightInstall:
         entry = self._in_flight.get(entity_id)
@@ -539,6 +636,19 @@ class RolloutManager:
             group_key: [_deserialize_entry(e) for e in entries] for group_key, entries in queues_data.items()
         }
         self._tier_blocked = {entity_id: _deserialize_entry(e) for entity_id, e in tier_blocked_data.items()}
+        # Added 2026-11-10, found by direct user feedback: previously
+        # in-memory-only, same restart-wipe gap install_manager.py's own
+        # _recently_executed still has (that one's left as-is: install_
+        # manager.py dispatches and completes an auto-install itself, with
+        # no restart-causing entity of its own to worry about the way
+        # Home Assistant Core's own update does). A plain list here, not
+        # _serialize_entry/_deserialize_entry: (to_version, user_id) is
+        # already two plain JSON-safe values, nothing version-aware to
+        # migrate the way a queued _QueuedEntry needs.
+        self._recently_manual = {
+            entity_id: (record[0], record[1], record[2])
+            for entity_id, record in data.get("recently_manual", {}).items()
+        }
 
     async def _async_save(self) -> None:
         await self._store.async_save(
@@ -547,6 +657,9 @@ class RolloutManager:
                     group_key: [_serialize_entry(e) for e in entries] for group_key, entries in self._queues.items()
                 },
                 "tier_blocked": {entity_id: _serialize_entry(e) for entity_id, e in self._tier_blocked.items()},
+                "recently_manual": {
+                    entity_id: list(record) for entity_id, record in self._recently_manual.items()
+                },
             }
         )
         # Every real change to self._queues/self._tier_blocked calls this
@@ -677,53 +790,108 @@ class RolloutManager:
         for a "queued" one, can both pass the real calling user through to
         the actual update.install call, see _QueuedEntry.ha_context's own
         comment for why this matters."""
-        if not is_auto and ha_context is not None:
-            # Recorded regardless of whether this dispatches immediately or
-            # ends up queued/tier-blocked for a while -- see
-            # self._recently_manual's own comment in __init__ for why this
-            # exists at all. entity_id, not group_key: was_manually_
-            # requested below is looked up by the entity whose own state
-            # actually changed, the same way was_auto_installed already is.
-            self._recently_manual[entity_id] = (to_version, ha_context.user_id)
+        # Recorded regardless of whether this dispatches immediately or
+        # ends up queued/tier-blocked for a while -- see
+        # self._recently_manual's own comment in __init__ for why this
+        # exists at all. entity_id, not group_key: was_manually_requested
+        # below is looked up by the entity whose own state actually
+        # changed, the same way was_auto_installed already is.
+        is_manual_with_context = not is_auto and ha_context is not None
+        if is_manual_with_context:
+            # Provably true from is_manual_with_context's own definition
+            # just above, just not something mypy's own flow analysis
+            # follows through a derived bool variable.
+            assert ha_context is not None
+            self._recently_manual[entity_id] = (to_version, ha_context.user_id, dt_util.utcnow().isoformat())
         entry = _QueuedEntry(entity_id, to_version, service_data, is_auto, context, ha_context)
         blocking = self._tier_blocking_entity(entity_id)
         if blocking is not None:
             self._tier_blocked[entity_id] = entry
+        # Both mutations above are known by this point -- one save covers
+        # either or both, instead of the store's own full serialize-and-
+        # write twice in immediate succession whenever a manual request is
+        # also tier-blocked (found by /simplify review).
+        if is_manual_with_context or blocking is not None:
             await self._async_save()
+        if blocking is not None:
             return "queued"
-        return await self._async_request_past_tier_gate(entry)
+        # Marked here, provisionally, synchronously, right after the tier
+        # gate itself clears -- not after the await self._async_save()
+        # just above (manual requests only) or after
+        # _async_request_past_tier_gate below (which can itself await),
+        # either of which would reopen the exact same cross-call race
+        # _DISPATCH_GRACE exists to close: a concurrently-evaluated second
+        # request's own synchronous tier-check could otherwise run in the
+        # gap before this entity_id's own claim is visible at all.
+        # Corrected back out below if the Zigbee-network gate actually
+        # queues this entity instead of dispatching it (not blocking,
+        # just not running yet either).
+        self._in_flight_entry(entity_id).dispatch_requested_at = dt_util.utcnow()
+        result = await self._async_request_past_tier_gate(entry)
+        if result != "dispatch":
+            self._in_flight_entry(entity_id).dispatch_requested_at = None
+        return result
 
-    def _matching_manual_record(self, entity_id: str, to_version: str) -> tuple[str | None, str | None] | None:
+    def _matching_manual_record(
+        self, entity_id: str, to_version: str
+    ) -> tuple[str | None, str | None, str] | None:
         """The shared lookup was_manually_requested and
         note_external_install_request's own reader both rely on: a record
         for entity_id whose own to_version either matches the one asked
         about, or is None (see self._recently_manual's own comment for why
-        one can look like that) -- a call this module didn't itself
-        dispatch never told it which version was actually being installed,
-        so that kind of record matches any version asked about."""
+        one can look like that), and that isn't older than
+        _MANUAL_RECORD_MAX_AGE (now that this survives a restart, see that
+        constant's own comment for why that matters), a call this module
+        didn't itself dispatch never told it which version was actually
+        being installed, so that kind of record matches any version asked
+        about."""
         record = self._recently_manual.get(entity_id)
         if record is None or (record[0] is not None and record[0] != to_version):
             return None
+        recorded_at = dt_util.parse_datetime(record[2])
+        if recorded_at is not None and dt_util.utcnow() - recorded_at > _MANUAL_RECORD_MAX_AGE:
+            return None
         return record
 
-    def was_manually_requested(self, entity_id: str, to_version: str) -> tuple[bool, str | None]:
+    def was_manually_requested(self, entity_id: str, to_version: str) -> tuple[bool, str | None, bool]:
         """Consumed once by __init__.py's install-listener callback, the
         manual-attribution counterpart to install_manager.py's own
-        was_auto_installed. Returns (True, user_id) once a matching record
-        for this exact (entity_id, to_version) install is found, or
-        (False, None) otherwise. user_id can still be None on a real match:
-        note_external_install_request below records a match whenever a real
-        update.install call is observed, whether or not it carried an
-        attributable user, and the caller needs to tell that apart from no
-        match at all. Only pops the record on an actual match, same
-        reasoning as was_auto_installed's own docstring: a still-pending
-        record for a different, later request must survive an unrelated
-        version change on the same entity landing first."""
+        was_auto_installed. Returns (True, user_id, dispatched_via_panel)
+        once a matching record for this exact (entity_id, to_version)
+        install is found, or (False, None, False) otherwise. user_id can
+        still be None on a real match: note_external_install_request below
+        records a match whenever a real update.install call is observed,
+        whether or not it carried an attributable user, and the caller
+        needs to tell that apart from no match at all.
+
+        dispatched_via_panel is True only for a record async_request_install
+        itself created (a real to_version, this module's own dispatch),
+        never for one note_external_install_request's own wildcard
+        (to_version=None) entry created instead: that one matches *any*
+        update.install call this module didn't dispatch itself (Home
+        Assistant's own native more-info dialog among them, see that
+        method's own docstring), so a caller that treated every match here
+        as "our own panel dispatched this, so we know backup:True was
+        requested" would be wrong for exactly that external case, found
+        by code review, confirmed against note_external_install_request's
+        own wildcard matching. install_log.py's own backup_used field is
+        the one caller that actually needs this distinction.
+
+        Only pops the record on an actual match, same reasoning as
+        was_auto_installed's own docstring: a still-pending record for a
+        different, later request must survive an unrelated version change
+        on the same entity landing first."""
         record = self._matching_manual_record(entity_id, to_version)
         if record is None:
-            return False, None
+            return False, None, False
         del self._recently_manual[entity_id]
-        return True, record[1]
+        # Fire-and-forget: this method is sync (called synchronously from
+        # __init__.py's own install-listener, same reasoning as reading
+        # coordinator.cache there), but the deletion above still needs to
+        # reach disk, or a restart before the next save would resurrect
+        # this exact already-consumed record from its last-saved copy.
+        self.hass.async_create_task(self._async_save())
+        return True, record[1], record[0] is not None
 
     def note_external_install_request(self, entity_id: str, user_id: str | None) -> None:
         """Called by __init__.py's own global EVENT_CALL_SERVICE listener
@@ -737,7 +905,9 @@ class RolloutManager:
         resulting update.install call this same event is announcing, so it
         must win, not be overwritten by this less specific one for the
         exact same request."""
-        self._recently_manual.setdefault(entity_id, (None, user_id))
+        if entity_id not in self._recently_manual:
+            self._recently_manual[entity_id] = (None, user_id, dt_util.utcnow().isoformat())
+            self.hass.async_create_task(self._async_save())
 
     async def _async_request_past_tier_gate(self, entry: _QueuedEntry) -> RequestResult:
         """The Zigbee-network gate on its own, unchanged in substance from
@@ -825,36 +995,107 @@ class RolloutManager:
 
     def _counts_as_blocking(self, entity_id: str, state: State) -> bool:
         """Whether entity_id's own current state should count as "actively
-        installing" for the tier gate -- almost always just its own
-        in_progress attribute, except while genuinely unavailable, where
-        that attribute may just be stale (or missing outright). See
-        _UNAVAILABLE_GRACE's own comment for why a short grace period is
-        given before an unavailable entity stops counting, rather than
-        either extreme (trusting stale in_progress forever, or discounting
-        it the instant it goes unavailable). state.last_changed already
-        records the exact instant the main state itself last transitioned
-        (unlike in_progress, an attribute, not the main state) -- no need
-        for this module to track "since when unavailable" by hand."""
+        installing" for the tier gate: its own in_progress attribute, a
+        just-decided dispatch still within _DISPATCH_GRACE (see that
+        constant's own comment for why the real attribute alone isn't
+        enough here), or, while genuinely unavailable, a short grace
+        period in case that attribute is just stale (or missing outright).
+        See _UNAVAILABLE_GRACE's own comment for why that one specific
+        grace period exists, rather than either extreme (trusting stale
+        in_progress forever, or discounting it the instant it goes
+        unavailable). state.last_changed already records the exact instant
+        the main state itself last transitioned (unlike in_progress, an
+        attribute, not the main state), no need for this module to track
+        "since when unavailable" by hand."""
         entry = self._in_flight.get(entity_id)
         if entry is not None and entry.force_cleared:
             return False
+        if (
+            entry is not None
+            and entry.dispatch_requested_at is not None
+            and dt_util.utcnow() - entry.dispatch_requested_at < _DISPATCH_GRACE
+        ):
+            return True
         if state.state == "unavailable":
             return dt_util.utcnow() - state.last_changed < _UNAVAILABLE_GRACE
         return bool(state.attributes.get("in_progress"))
 
     def _tier_blocking_entity(self, entity_id: str) -> str | None:
         """The entity_id of some *other* update entity, currently counting
-        as blocking (see _counts_as_blocking), at a strictly lower
-        disruption tier than entity_id's own (see install_tiers.py's own
-        module docstring for the full tier list and the real, confirmed
-        reasoning behind each one), or None if entity_id's own tier is
-        below FIRST_GATED_RANK ("safe" or "firmware", neither of which
-        restarts anything and so is never worth holding back, direct user
-        feedback 2026-08-24) or if nothing currently qualifies. A live check,
-        deliberately never cached: re-run on every request and every
-        periodic recheck (see _async_periodic_recheck), since "what's
-        installing right now" changes continuously and this must always
-        reflect the current instant, not a stale snapshot."""
+        as blocking (see _counts_as_blocking), itself at or above
+        FIRST_GATED_RANK -- every tier from "zha_firmware" up is mutually
+        exclusive with every other one, each waiting its turn regardless of
+        which of the two ranks higher (see install_tiers.py's own module
+        docstring for the full tier list and the real, confirmed reasoning
+        behind each one) -- or None if entity_id's own tier is below
+        FIRST_GATED_RANK ("safe" or "firmware", neither of which restarts
+        anything and so is never worth holding back, direct user feedback
+        2026-08-24) or if nothing currently qualifies.
+
+        Compares against FIRST_GATED_RANK, not my_rank -- found by
+        /code-review, 2026-11-14: comparing against my_rank only blocked a
+        request behind something of a *strictly lower* rank, so a new
+        zha_firmware request (rank 2) was never blocked by an already
+        in-progress Core restart (rank 5, 5 < 2 is false) -- the exact
+        Core-restart-cuts-a-ZHA-OTA-off-mid-air race this tier split exists
+        to prevent, just triggered from the other temporal direction.
+
+        Also returns Supervisor's own entity_id for a Core or OS request
+        whenever Supervisor itself still has a real, uninstalled update
+        pending (see _pending_supervisor_entity's own docstring) -- not
+        just "not currently in progress", _counts_as_blocking only ever
+        tracks genuinely in-flight installs, but a Supervisor update that
+        hasn't even started yet is just as real a reason Core/OS can't
+        succeed: both hard-require Supervisor already being current
+        (confirmed against supervisor's own real source,
+        JobCondition.SUPERVISOR_UPDATED on both), so dispatching either
+        one anyway would just fail outright, direct user feedback,
+        2026-11-14: better to wait it out, the same way this gate already
+        waits out anything else, than to let a predictable failure happen
+        when we already know it's coming.
+
+        Also returns a "safe"-tier entity's own entity_id for a Core
+        request specifically, whenever that entity is still actively
+        installing (see _pending_safe_tier_entity's own docstring for why
+        this runs the other direction from every other check here, Core
+        waiting on a "safe"-tier entity rather than the reverse, and why
+        it's capped rather than open-ended) -- and, for *any* request
+        regardless of tier, whenever Home Assistant's own Backup Manager
+        itself reports a backup actually in progress right now, regardless
+        of who triggered it (see _backup_in_progress_entity below: that
+        native lock pauses every install system-wide, not only Core's own,
+        so a second "safe"-tier app's own concurrent dispatch waits on it
+        too, not just Core).
+
+        A live check, deliberately never cached: re-run on every request
+        and every periodic recheck (see _async_periodic_recheck), since
+        "what's installing right now" changes continuously and this must
+        always reflect the current instant, not a stale snapshot."""
+        return self._tier_blocking_entity_given_backup(entity_id, self._backup_in_progress_entity())
+
+    def _tier_blocking_entity_given_backup(self, entity_id: str, backup_in_progress_entity: str | None) -> str | None:
+        """Same as _tier_blocking_entity above, for a caller (see
+        tier_blocked_entity_ids below) that's about to ask the same
+        backup-in-progress question for several entities in a row and
+        already knows the answer (self._backup_in_progress_entity() is
+        itself entity_id-independent, found by /simplify, 2026-12-01: it
+        was being recomputed, full scan and all, once per entity for no
+        reason)."""
+        # Checked before the FIRST_GATED_RANK cutoff below, deliberately --
+        # "os" itself sits below that cutoff now (see install_tiers.py's
+        # own entry for why), but still needs this specific check: the
+        # cutoff below is about the tier-mutex mechanism only, this one is
+        # a real, separate job-condition dependency that applies
+        # regardless of which side of that cutoff entity_id's own tier
+        # falls on.
+        pending_supervisor = self._pending_supervisor_entity(entity_id)
+        if pending_supervisor is not None:
+            return pending_supervisor
+        if backup_in_progress_entity is not None:
+            return backup_in_progress_entity
+        pending_safe_tier = self._pending_safe_tier_entity(entity_id)
+        if pending_safe_tier is not None:
+            return pending_safe_tier
         my_rank = TIER_RANK[tier_for_entity(self.hass, entity_id)]
         if my_rank < FIRST_GATED_RANK:
             return None
@@ -864,8 +1105,188 @@ class RolloutManager:
             state = self.hass.states.get(other_id)
             if state is None or not self._counts_as_blocking(other_id, state):
                 continue
-            if TIER_RANK[tier_for_entity(self.hass, other_id)] < my_rank:
+            if TIER_RANK[tier_for_entity(self.hass, other_id)] >= FIRST_GATED_RANK:
                 return other_id
+        return None
+
+    def _pending_supervisor_entity(self, entity_id: str) -> str | None:
+        """Supervisor's own update entity_id, only when entity_id is Core
+        or OS *and* Supervisor itself still has a real update sitting
+        there uninstalled (latest_version != installed_version) -- None
+        for anything else, including Supervisor's own entity_id itself
+        (nothing is its own prerequisite) and the ordinary case where
+        Supervisor is already current. Scanned by home_assistant_
+        component_for_entity rather than a hardcoded entity_id: that
+        helper's own docstring explains why (a real instance's unique_id
+        can drift from the conventional entity_id, this stays correct
+        either way)."""
+        if home_assistant_component_for_entity(self.hass, entity_id) not in ("core", "os"):
+            return None
+        for other_id in self.hass.states.async_entity_ids("update"):
+            if home_assistant_component_for_entity(self.hass, other_id) != "supervisor":
+                continue
+            state = self.hass.states.get(other_id)
+            if state is None:
+                return None
+            latest = state.attributes.get("latest_version")
+            installed = state.attributes.get("installed_version")
+            return other_id if latest and latest != installed else None
+        return None
+
+    def _backup_in_progress_entity(self) -> str | None:
+        """The Backup integration's own "Backup Manager state" sensor
+        entity_id, for *any* request, whenever Home Assistant's own Backup
+        Manager (homeassistant.components.backup, confirmed against its
+        real source: BackupManager.state, a BackupManagerState enum with
+        IDLE/CREATE_BACKUP/RECEIVE_BACKUP/RESTORE_BACKUP/BLOCKED members)
+        reports anything other than idle right now. None once it's idle
+        again, or if the backup integration somehow isn't set up at all
+        (HomeAssistantError -- fails open, nothing to wait for by
+        definition).
+
+        Confirmed live, 2026-11-24, direct user feedback: Home Assistant's
+        own update flow pauses every other install system-wide while a
+        backup is in progress, regardless of who triggered it ("Home
+        Assistant is creating a backup, so updates are paused until it
+        finishes") or which tier it's dispatching into. Originally Core-
+        only (a backup Core's own install triggers), broadened the same
+        day, direct user feedback: a "safe"-tier app's own install can
+        trigger the identical backup (install_manager.py's own `backup`
+        service-data flag, whenever UpdateEntityFeature.BACKUP is
+        supported, not gated on tier at all), which would just as
+        genuinely pause a *second*, unrelated "safe"-tier app's own
+        concurrent dispatch -- not only Core's. Deliberately no cap here,
+        unlike _pending_safe_tier_entity below: this reflects the real
+        backup state directly instead of approximating it from another
+        entity's own in_progress flag, so there's nothing to guess at a
+        fixed duration for -- it clears the instant Home Assistant itself
+        reports idle again, however long that genuinely takes (a real
+        backup's own duration varies widely with recorder database size,
+        add-on data, and more).
+
+        Prefers _entity_likely_causing_backup's own guess (named the same
+        way a real queue already names whatever it's waiting behind, not
+        just "a backup") whenever that's confident enough, direct user
+        feedback, 2026-11-24: "Backup van wat? Vertellen we dat wel gewoon?
+        net zoals in een queue" -- only falls back to the Backup Manager
+        sensor itself, a real block with no specific entity to blame, once
+        that guess can't be narrowed down."""
+        try:
+            manager = async_get_manager(self.hass)
+        except HomeAssistantError:
+            return None
+        if manager.state == BackupManagerState.IDLE:
+            return None
+        attributed = self._entity_likely_causing_backup()
+        if attributed is not None:
+            return attributed
+        registry = er.async_get(self.hass)
+        for entry in registry.entities.values():
+            if entry.platform == "backup" and entry.unique_id == "backup_manager_state":
+                return entry.entity_id
+        # Backup integration present but its own sensor platform somehow
+        # isn't (a disabled entity, or a very old Core version) -- still a
+        # real block, just with no friendly entity to name (see
+        # friendlyEntityName's own raw-id fallback in the panel).
+        return "backup_manager_state"
+
+    async def async_wait_for_backup_clear(self, entity_id: str) -> None:
+        """Called from install_manager.py's own async_dispatch_install,
+        right before the actual update.install call, the last possible
+        moment left to catch a backup that's only just started, after
+        entity_id's own earlier tier-gate check (_tier_blocking_entity)
+        already cleared it. Direct user feedback, 2026-11-25: a real
+        "Update all" batch of 3 apps fired every one of them at once
+        (update-manager-panel.js's own Promise.allSettled), so all three
+        passed that earlier check before any of them had actually reached
+        Home Assistant Core yet, none of them could have seen the
+        backup the first one's own install was about to trigger. The
+        other two went "Installing" briefly, then silently back to ready,
+        cut short by HA's own backup pause with nothing of this module's
+        own to catch or explain it.
+
+        No cap, same reasoning _backup_in_progress_entity's own docstring
+        already gives for why that check itself isn't capped either
+        (unlike _pending_safe_tier_entity's own _CORE_SAFE_TIER_WAIT_CAP):
+        this reflects Home Assistant's own real, authoritative backup
+        state directly, not an approximation that could get stuck the way
+        a buggy in_progress attribute could. It clears the instant
+        Home Assistant itself reports idle again, however long that
+        genuinely takes.
+
+        A no-op, immediately, for the overwhelming majority of dispatches
+        (no backup in progress at all); this module stays invisible
+        until there's actually something to wait for, same spirit as
+        async_request_install's own docstring."""
+        if self._backup_in_progress_entity() is None:
+            return
+        self._late_backup_wait.add(entity_id)
+        try:
+            while self._backup_in_progress_entity() is not None:
+                await asyncio.sleep(_LATE_BACKUP_WAIT_POLL.total_seconds())
+        finally:
+            self._late_backup_wait.discard(entity_id)
+
+    def _entity_likely_causing_backup(self) -> str | None:
+        """The one update entity, if exactly one, that's both currently
+        counting as blocking (see _counts_as_blocking) and supports
+        UpdateEntityFeature.BACKUP -- a good-enough, no-new-bookkeeping-
+        needed guess at which install actually triggered the backup
+        _backup_in_progress_entity just confirmed is happening. None
+        whenever this can't be narrowed to exactly one confident
+        candidate: several such entities installing at once (genuinely
+        ambiguous, not worth guessing which), or none at all (the real
+        trigger wasn't any entity this project could ever see installing
+        -- a user-pressed manual backup, or a schedule, which this
+        deliberately doesn't try to name instead of risking a wrong
+        guess)."""
+        candidates = [
+            other_id
+            for other_id in self.hass.states.async_entity_ids("update")
+            if (state := self.hass.states.get(other_id)) is not None
+            and self._counts_as_blocking(other_id, state)
+            and state.attributes.get("supported_features", 0) & UpdateEntityFeature.BACKUP
+        ]
+        return candidates[0] if len(candidates) == 1 else None
+
+    def _pending_safe_tier_entity(self, entity_id: str) -> str | None:
+        """A "safe"-tier entity's own entity_id, only when entity_id is
+        Core itself and that entity currently counts as blocking (see
+        _counts_as_blocking) and hasn't been installing longer than
+        _CORE_SAFE_TIER_WAIT_CAP yet (see that constant's own comment for
+        why Core's own wait is capped here, unlike every other wait this
+        gate enforces). None for anything else, including once the cap is
+        reached: this is the one case where "still blocking" stops meaning
+        "still wait" after a point, so Core's own update can never be held
+        up indefinitely by some other entity's own stuck-forever
+        in_progress bug.
+
+        Runs the opposite direction from the ZHA/Core mutex and
+        _pending_supervisor_entity above: those make a lower-priority
+        entity wait for Core/Supervisor, this makes Core itself wait for a
+        "safe"-tier entity -- originally Marketplace-only (its own
+        download/extract genuinely shares Core's process), broadened to
+        every "safe"-tier entity once Home Assistant's own backup-pauses-
+        everything behavior (triggered by Core's own update) turned out to
+        cut an *unrelated* app's install short too, direct user feedback,
+        2026-11-24: "ik zou het logischer vinden dat eerst alle apps worden
+        geüpdatet... en daarna pas core"."""
+        if home_assistant_component_for_entity(self.hass, entity_id) != "core":
+            return None
+        for other_id in self.hass.states.async_entity_ids("update"):
+            if tier_for_entity(self.hass, other_id) != "safe":
+                continue
+            state = self.hass.states.get(other_id)
+            if state is None or not self._counts_as_blocking(other_id, state):
+                continue
+            entry = self._in_flight.get(other_id)
+            if (
+                entry is not None
+                and entry.started_at is not None
+                and dt_util.utcnow() - entry.started_at >= _CORE_SAFE_TIER_WAIT_CAP
+            ):
+                continue
+            return other_id
         return None
 
     async def _async_retry_tier_blocked(self) -> None:
@@ -925,6 +1346,25 @@ class RolloutManager:
             if entry is None:
                 continue
             my_rank = ranks[entity_id]
+            # Re-checks the exact same thing async_request_install's own
+            # fresh call already does for a brand-new request, found by
+            # review while adding _pending_safe_tier_entity above: unlike
+            # the generic tier mutex (TIER_RANK[...] >= FIRST_GATED_RANK),
+            # neither that check nor _pending_supervisor_entity is visible
+            # to blocking_rank's own in_progress-only scan below at all (a
+            # pending-but-not-yet-dispatched Supervisor update, or a
+            # "safe"-tier install past its own wait cap, is never
+            # "in_progress" either way), so this loop could otherwise
+            # release entity_id here even while one of those two still
+            # genuinely applies. _tier_blocking_entity's own loop still
+            # correctly sees anything this same pass already marked as
+            # dispatching moments ago (via dispatch_requested_at's own
+            # _DISPATCH_GRACE window, read the same way by
+            # _counts_as_blocking either way), so this doesn't reopen the
+            # cross-entry-in-the-same-pass race blocking_rank's own
+            # tracking below exists for.
+            if self._tier_blocking_entity(entity_id) is not None:
+                continue
             if blocking_rank is not None and blocking_rank < my_rank:
                 continue
             del self._tier_blocked[entity_id]
@@ -947,8 +1387,24 @@ class RolloutManager:
             # to_version check would then quietly refuse to match once the
             # *real* in-flight install actually completes.
             group_key = self._group_key_for(entity_id)
-            if not self._queues.get(group_key):
+            # group_key is None for a non-Zigbee tier-blocked entity (Core/
+            # Supervisor/OS/host firmware), that's already "no queue for
+            # it", functionally identical to self._queues.get(group_key)
+            # itself (a dict.get on a key that's genuinely never present
+            # simply misses, same result), just made explicit here for
+            # mypy's own benefit too.
+            if not group_key or not self._queues.get(group_key):
                 self._mark_entry_dispatching(entry)
+                # Same cross-call race as async_request_install's own
+                # (see _DISPATCH_GRACE's own comment), and the exact same
+                # condition _mark_entry_dispatching's own call just above
+                # already relies on: no Zigbee-network queue in the way,
+                # so _async_request_past_tier_gate a few lines down is
+                # guaranteed to resolve to "dispatch" too. Marked here,
+                # before the await self._async_save() right below, not
+                # after it or after that call -- either would reopen the
+                # same gap a concurrently-evaluated request could run in.
+                self._in_flight_entry(entity_id).dispatch_requested_at = dt_util.utcnow()
             # Persisted right away, not batched until this whole loop ends
             # (as it used to be, found by code review 2026-08-10, to avoid
             # one Store write per entry when several clear in the same
@@ -968,6 +1424,12 @@ class RolloutManager:
             await self._async_save()
             if await self._async_request_past_tier_gate(entry) == "dispatch":
                 await self._async_dispatch(entry)
+            else:
+                # The provisional mark above turned out to be wrong (a
+                # same-network front entry appeared between the check
+                # above and here) -- corrected back out, same as
+                # async_request_install's own equivalent correction.
+                self._in_flight_entry(entity_id).dispatch_requested_at = None
             # This entry is now itself either dispatched or freshly queued
             # behind a same-network front entry, either way it hasn't
             # finished, so it must keep blocking anything at a higher tier
@@ -985,13 +1447,24 @@ class RolloutManager:
         _tier_blocking_entity's own single, ad hoc check (used only by
         async_request_install for a brand new request, never in a batch),
         this never needs to exclude any one specific entity_id from the
-        scan."""
+        scan.
+
+        Only counts a tier at or above FIRST_GATED_RANK, same cutoff
+        _tier_blocking_entity itself enforces (found by /code-review,
+        2026-12-02: an ordinary "safe"-tier install in progress anywhere
+        on the instance was otherwise reported as the lowest blocking rank,
+        keeping a Core or zha_firmware request queued in self._tier_blocked
+        indefinitely even once the authoritative, FIRST_GATED_RANK-aware
+        _tier_blocking_entity check already agreed it was no longer
+        blocked)."""
         best: int | None = None
         for other_id in self.hass.states.async_entity_ids("update"):
             state = self.hass.states.get(other_id)
             if state is None or not self._counts_as_blocking(other_id, state):
                 continue
             rank = TIER_RANK[tier_for_entity(self.hass, other_id)]
+            if rank < FIRST_GATED_RANK:
+                continue
             if best is None or rank < best:
                 best = rank
         return best
@@ -1515,9 +1988,15 @@ class RolloutManager:
                 # _async_pop_finished_fronts, not a single _async_advance:
                 # more than one front in a row can have quietly finished
                 # between recheck ticks, see that method's own docstring.
-                front = await self._async_pop_finished_fronts(group_key)
-                if front is None:
+                # A new, separate variable here, not reassigning front
+                # itself: this one's genuinely Optional
+                # (_async_pop_finished_fronts' own return type, re-narrowed
+                # by the is-None check right below), a different shape
+                # than front's own plain, always-present type above.
+                new_front = await self._async_pop_finished_fronts(group_key)
+                if new_front is None:
                     continue
+                front = new_front
                 # The new front may already be a normal, currently-
                 # installing one (not another stale leftover) -- re-check
                 # before falling through to the stalled-front path below,
@@ -1581,7 +2060,19 @@ class RolloutManager:
                 entry.last_true_at = now
                 if entry.started_at is None:
                     entry.started_at = now
+                # The real attribute has caught up, this bridge is no
+                # longer needed -- see _DISPATCH_GRACE's own comment.
+                entry.dispatch_requested_at = None
         for entity_id, entry in list(self._in_flight.items()):
+            # Expired without the real attribute ever catching up (a
+            # dispatch that failed outright, or simply hasn't been
+            # observed yet by this same tick) -- _counts_as_blocking's
+            # own grace-window check already stops trusting this the
+            # instant it's this old anyway, cleared here too so a stale
+            # entry doesn't linger in self._in_flight forever.
+            if entry.dispatch_requested_at is not None and now - entry.dispatch_requested_at >= _DISPATCH_GRACE:
+                entry.dispatch_requested_at = None
+                self._prune_in_flight_if_empty(entity_id)
             if entry.last_true_at is not None and now - entry.last_true_at >= _RECENTLY_INSTALLING_GRACE:
                 entry.last_true_at = None
                 self._prune_in_flight_if_empty(entity_id)
@@ -1784,15 +2275,63 @@ class RolloutManager:
         it."""
         return entity_id in self._in_flight
 
-    def tier_blocked_entity_ids(self) -> list[str]:
+    def tier_blocked_entity_ids(self) -> dict[str, str | None]:
         """Read by websocket_api.py's own _handle_updates, alongside
-        rollout_groups_snapshot above -- the panel's own "Installing"
-        section shows these with the generic "Waiting for other updates to
-        finish first" badge (never naming a specific entity the way the
-        Zigbee rollout queue's own badge does: the tier ahead can be
-        several entities at once, e.g. every "safe" update in the same
-        batch, so there's no one name to point at)."""
-        return list(self._tier_blocked)
+        rollout_groups_snapshot above -- entity_id -> the specific other
+        entity_id currently blocking it (_tier_blocking_entity's own
+        single, first-found answer), so the panel's own "Installing"
+        section can name it the same "Waiting for X to finish" way the
+        Zigbee rollout queue's own badge already does, direct user
+        feedback, 2026-11-13, overriding this method's own earlier
+        "always generic" choice. _tier_blocking_entity can only ever
+        return one entity_id even when more than one genuinely blocks at
+        once (e.g. every "safe" update in the same batch) -- naming that
+        one is still more useful than a wholly generic message, same "one
+        name, not an exhaustive list" spirit the Zigbee queue's own badge
+        already settles for. None (rather than the key being absent) for
+        the rare case nothing currently blocks it anymore by the exact
+        instant this snapshot is taken -- the panel falls back to the old
+        generic text only for that case. Joined with self._late_backup_wait
+        (async_wait_for_backup_clear's own, later check) the same way
+        tier_blocked_due_to_backup_entity_ids below is: the panel shows
+        the exact same wording for either, it has no reason to tell them
+        apart."""
+        backup_in_progress_entity = self._backup_in_progress_entity()
+        result = {
+            entity_id: self._tier_blocking_entity_given_backup(entity_id, backup_in_progress_entity)
+            for entity_id in self._tier_blocked
+        }
+        for entity_id in self._late_backup_wait:
+            result.setdefault(entity_id, backup_in_progress_entity)
+        return result
+
+    def tier_blocked_due_to_backup_entity_ids(self) -> set[str]:
+        """Subset of tier_blocked_entity_ids' own keys whose blocking
+        reason is specifically Home Assistant's own backup lock
+        (_backup_in_progress_entity returning non-None for it), not just
+        "some other entity happens to still be mid-install" -- read by
+        websocket_api.py's own _handle_updates so the panel can say
+        "waiting for X to finish backing up" specifically, direct user
+        feedback, 2026-11-24 ("alleen de backup hoeft klaar te zijn, niet
+        de update"), rather than its more general "waiting for X to
+        finish" (which reads as X's whole install, not just its own
+        backup step). A plain re-check, not a second source of truth: the
+        same call tier_blocked_entity_ids' own per-entity
+        _tier_blocking_entity already makes internally, just inspected
+        here to tell the two reasons apart after the fact, since that
+        method's own return value alone can't.
+
+        self._late_backup_wait's own entries are always backup-caused by
+        construction (async_wait_for_backup_clear never adds one for any
+        other reason), included here too so the panel's "waiting for
+        backup" wording covers that later check the same way it already
+        covers the earlier one."""
+        # _backup_in_progress_entity's own answer doesn't depend on which
+        # entity_id is asking (found by /simplify, 2026-12-01), so it's
+        # either the reason for every self._tier_blocked entry or for none
+        # of them, never a genuine per-entity subset.
+        backup_in_progress = self._backup_in_progress_entity() is not None
+        return self._late_backup_wait | (set(self._tier_blocked) if backup_in_progress else set())
 
     def stuck_since_snapshot(self) -> dict[str, dict[str, Any]]:
         """Read by websocket_api.py's own _handle_updates -- entity_id ->

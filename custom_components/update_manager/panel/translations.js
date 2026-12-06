@@ -53,8 +53,17 @@ export const TRANSLATIONS = {
     tab_history: "History",
     tab_settings: "Settings",
     refresh: "Refresh",
-    checking_updates_toast: "Checking for updates…",
+    // "Checking for updates" (its own name until now) undersold what this
+    // button's own single click actually triggers these days: community
+    // verdicts, firmware versions, pruning a removed entity's own stale
+    // record, AI-check retries, and more, not just a fresh update poll.
+    refreshing_toast: "Refreshing Update Manager…",
     refreshed_toast: "Update Manager refreshed",
+    // Settings' own footer, for pasting into a GitHub issue (see
+    // _copySettingsToClipboard's own comment).
+    copy_settings_button: "Copy settings",
+    copy_settings_toast: "Settings copied to clipboard",
+    copy_settings_failed_toast: "Couldn't copy settings to clipboard",
     // "Update all" button's own click confirmation (see _updateAllInGroup)
     // -- fired immediately, before the actual dispatch/reload work, direct
     // user feedback: clicking it didn't show anything happening right away.
@@ -105,8 +114,8 @@ export const TRANSLATIONS = {
       return ["1.0.0 → 1.1.0", `${year}.${month}.0 → ${nextYear}.${nextMonth}.0`, "7sg82tw → 8dhw8wg"];
     },
     size_large_short: "Large",
-    size_large_lead: "A major release, or a jump too different to classify.",
-    size_large_examples: () => ["1.0.0 → 2.0.0"],
+    size_large_lead: "A major release, a recognized pre-release, or a jump too different to classify.",
+    size_large_examples: () => ["1.0.0 → 2.0.0", "1.2.3 → 1.3.0-beta.1"],
     // Used in the detail dialog's status alert (see statusText/
     // _openDetailDialog) -- no emoji prefix here, the alert's own color and
     // icon (a real ha-alert, success/info/warning) already carry that, an
@@ -177,6 +186,7 @@ export const TRANSLATIONS = {
       "Installs the instant a new version is available, skipping the wait and the community vote check entirely, regardless of your other auto-update settings.",
     entity_list_configured_count: (count) => (count === 1 ? "1 entity" : `${count} entities`),
     save: "Save",
+    close: "Close",
     field_wait_days_unit: "days",
     field_auto_install: "Update automatically",
     auto_install_section_title: "Auto-update",
@@ -197,14 +207,46 @@ export const TRANSLATIONS = {
     weekday_sunday_short: "Sunday",
     field_trusted_voters: "Trusted voters",
     field_trusted_voters_helper:
-      "GitHub usernames you trust more than your own rules. A healthy vote from any of them overrides your rules above and auto-installs that jump immediately, even over someone else's problematic report.",
-    // _buildListSummary's own countText override: usernames, not entities.
-    // See its own comment for why entity_list_configured_count doesn't fit
-    // here.
-    trusted_voters_configured_count: (count) => (count === 1 ? "1 trusted voter" : `${count} trusted voters`),
+      "GitHub usernames you trust more than your own rules. A healthy vote from any of them auto-installs that jump immediately, even over someone else's problematic report.",
+    // _buildListSummary's own countText override: the row's own heading
+    // already says "Trusted voters", so this just counts usernames
+    // instead of repeating it.
+    trusted_voters_configured_count: (count) => (count === 1 ? "1 username" : `${count} usernames`),
     announce_hours_label: "Announcement notice",
     announce_hours_unit: "hours",
-    announce_hours_helper: "How long you still have to cancel a scheduled automatic install.",
+    // "That window" (direct user feedback, 2026-11-26): echoes
+    // announcement_section_intro's own wording on purpose, the two rows
+    // below it build on the concept it introduces rather than each
+    // re-explaining the whole idea from scratch.
+    announce_hours_helper: "How long that window lasts.",
+    // New "Announcement" subsection label (2026-11-26), grouping
+    // announce_hours with the new AI entity-picker below it.
+    announcement_section_label: "Announcement",
+    // Direct user feedback, 2026-11-26: "ready" on its own reads as "the
+    // update already happened", not "eligible, about to auto-install".
+    // "Ready to install automatically" (echoing this project's own real
+    // status_ready/group_ready label, "Ready to update") plus "still waits
+    // before it actually does" rules that misreading out. Deliberately
+    // doesn't also spell out "by hand or with the AI check below" here
+    // (dropped after a second round of this same feedback): the two rows
+    // right underneath already say that themselves, repeating it here was
+    // redundant.
+    announcement_section_intro:
+      "An update that's ready to install automatically still waits before it actually does. This is your window to step in.",
+    // Shortened (direct user feedback, 2026-11-26): the original, longer
+    // helper text overlapped the entity selector on a narrow/phone screen,
+    // a real ha-settings-row layout issue this row was the first to
+    // trigger (every other row through _buildSettingsRow so far has
+    // either a short helper or a narrow control, never both this wide a
+    // control with this much text at once).
+    ai_safety_check_entity_label: "AI safety check (optional)",
+    ai_safety_check_entity_helper: "Reviews the release notes during that window and cancels the install if it finds a concrete reason to.",
+    ai_safety_check_entity_disabled_reason: "Needs an announcement notice above 0 hours to have time to run.",
+    ai_safety_check_no_entity_hint: "No ai_task entity exists in this Home Assistant yet.",
+    // The "why" info button next to a "Passed" timeline detail, and its
+    // modal (direct user feedback, 2026-11-26).
+    ai_safety_check_reason_button_label: "AI safety check details",
+    ai_safety_check_reason_title: "AI safety check",
     // Timeline steps (_buildTimeline) -- Ready to update/Installing reuse
     // group_ready/installing_section_title below verbatim (must match the
     // Updates tab's own card names exactly), these two are the only step
@@ -215,6 +257,29 @@ export const TRANSLATIONS = {
     // a restatement of it -- shown on the Auto-install step whenever
     // heldBackByCommunity is true.
     dialog_timeline_held_back_pointer: "Held back by the community verdict.",
+    // AI safety check outcomes on the Auto-install step (2026-11-26).
+    // Passed/failed stay short and neutral on purpose, shown right next to
+    // a countdown that's still proceeding either way; cancelled is its own
+    // step further down (see u.auto_install_cancelled), reason-less for a
+    // plain manual cancel.
+    // "found no breaking changes", not the vaguer "Passed the AI safety
+    // check" this used to say: direct user feedback, 2026-11-27, a
+    // standard/known case can just say what happened directly. The AI's
+    // own actual stated reason (which can differ from this default, e.g.
+    // "no breaking changes, but note the deprecation warning") is still
+    // one tap away via the info button when it exists, unchanged.
+    dialog_timeline_ai_check_passed: "AI safety check found no breaking changes.",
+    // Fallback only, for the one "failed" case with no known, standard
+    // shape (an ai_task call itself failing after retries: a raw,
+    // unpredictable provider error), still paired with the info button.
+    // The two standard failures below show their own sentence directly
+    // instead, no button needed (ai_check_reason_code picks which, see
+    // websocket_api.py's own comment).
+    dialog_timeline_ai_check_failed: "AI safety check failed, update proceeds as scheduled.",
+    dialog_timeline_ai_check_failed_no_release_notes: "AI safety check failed because no release notes were available.",
+    dialog_timeline_ai_check_failed_fetch_error: "AI safety check failed because the release notes could not be fetched.",
+    dialog_timeline_cancelled: "Cancelled.",
+    dialog_timeline_cancelled_reason: (reason) => `Cancelled by AI safety check: ${reason}`,
     // Its own step (see Step 3b in the dialog's own build method), title
     // kept short, the actual explanation (with the version comparison)
     // lives in dialog_timeline_postponed_detail below.
@@ -249,6 +314,13 @@ export const TRANSLATIONS = {
     // hiddenReasonsCount.
     community_problematic_reasons_more: (count) => (count === 1 ? "+1 more" : `+${count} more`),
     community_report_toggle: "Report a known issue",
+    // Shown instead of community_report_toggle only where the AI safety
+    // check's own reason is already visible right above this button and
+    // gets prefilled into the form it opens (the auto_install_cancelled
+    // branch of _buildTimeline's own addReportControls): the action here
+    // is sharing that specific reason as a known issue, not reporting an
+    // issue in general.
+    community_report_toggle_ai_reason: "Report as a known issue",
     community_report_intro:
       "Already know this update will cause problems, e.g. from the release notes? Report it before installing, so others are warned before they update too.",
     community_vote_healthy: "Mark as healthy",
@@ -260,6 +332,11 @@ export const TRANSLATIONS = {
     // the vote had registered, reading as if it had silently failed).
     community_vote_problematic_update: "Update your report",
     community_vote_submit: "Submit",
+    // Collapses the form back to the toggle button, same as never opening
+    // it -- found by /code-review, 2026-12-02: the toggle hides itself once
+    // the form opens, and nothing used to show it again, leaving no way
+    // back short of closing and reopening the whole dialog.
+    community_vote_cancel: "Cancel",
     // `updated` (see websocket_api.py's own is_vote_update): a repeat vote
     // on the same version now replaces your earlier one instead of being
     // rejected, 2026-07-23, direct user feedback asking whether a vote
@@ -298,24 +375,33 @@ export const TRANSLATIONS = {
     // content.
     dialog_release_announcement: "Open release announcement",
     dialog_history_heading: "History",
+    // Shortened to the same "Auto-update (...)" shape as the other three
+    // below, direct user feedback, 2026-11-27. "Install method" already
+    // says this is about installation, repeating "Automatic"/"Automatically"
+    // in every value was no longer pulling its weight.
     // No reason recorded at all: an entry logged before this field existed
-    // (2026-07-23) -- the generic fallback, not "unknown".
-    dialog_history_auto: "Automatically updated",
+    // (2026-07-23), the generic fallback, not "unknown".
+    dialog_history_auto: "Auto-update",
     dialog_history_changelog: "View changelog",
     dialog_history_installed_at: "Installed",
     dialog_history_method_label: "Install method",
     dialog_history_method_manual: "Manual",
-    dialog_history_method_rules: "Automatic, your own rules",
-    dialog_history_method_trusted: (names) => `Automatic, trusted vote from ${names}`,
-    dialog_history_method_whitelist: "Automatic, always auto-update list",
+    dialog_history_method_rules: "Auto-update (your rules)",
+    dialog_history_method_trusted: (names) => `Auto-update (trusted vote from ${names})`,
+    dialog_history_method_whitelist: "Auto-update (always)",
     dialog_history_backup_label: "Backup",
     dialog_history_backup_yes: "Taken before installing",
-    dialog_history_backup_no: "Not supported by this entity",
     dialog_release_notes_heading: "Release notes",
     // toVersion spelled out, once known. See insertReleaseNotesSection's own
     // comment; the download-count suffix is built separately, right next
     // to this text, not part of this string.
-    dialog_release_notes_heading_version: (v) => `Release notes v${v}`,
+    dialog_release_notes_heading_version: (v) => `Release notes ${v}`,
+    // Used instead of the plain version form above whenever the compiled
+    // notes actually span more than one version (an intermediate patch
+    // between what you're on and the target), same formatVersionJump
+    // arrow format History's own subtitle already uses elsewhere. See
+    // insertReleaseNotesSection's own spansMultipleVersions comment.
+    dialog_release_notes_heading_jump: (jump) => `Release notes ${jump}`,
     dialog_upstream_release_notes: (repo) => `${repo}'s own release notes:`,
     dialog_community_heading: "Community",
     list_and: "and",
@@ -323,6 +409,24 @@ export const TRANSLATIONS = {
     dialog_menu_marketplace: "Marketplace",
     dialog_menu_visit: "Visit",
     dialog_menu_repository: "Repository",
+    dialog_menu_about: "About",
+    // Spook's own blueprint-update entities only (see
+    // _resolveSpookBlueprintInfo's own top comment), always has a real
+    // count by the time this shows at all, no plain, countless fallback
+    // needed the way dialog_menu_issue_tracker_count below has one.
+    // dialog_menu_scripts_count is the same thing for a script Blueprint,
+    // not an automation one, a genuinely different count, so its own
+    // label rather than reusing the automations one for both.
+    dialog_menu_automations_count: (n) => `Automations (${n})`,
+    dialog_menu_scripts_count: (n) => `Scripts (${n})`,
+    // Count is 0 above: no real list to land on, so this instead points
+    // at the Blueprints page itself (search-prefilled), a genuinely
+    // different destination that needs its own label, not "Automations
+    // (0)"/"Scripts (0)" pointing somewhere that isn't automations or
+    // scripts at all. Same plain-page-name style as dialog_menu_repository/
+    // dialog_menu_about above, not a verb like the earlier "Find
+    // blueprint" draft read as.
+    dialog_menu_blueprints: "Blueprints",
     dialog_menu_issue_tracker: "Issues",
     // Marketplace's own real open-issue count, resolved async
     // (_resolveMarketplaceInfo). Only shown once that's actually known; see
@@ -340,9 +444,14 @@ export const TRANSLATIONS = {
     community_section_title: "Help others",
     community_section_desc:
       "Become part of the community: link your GitHub account to vote on whether an update turned out healthy or problematic.",
+    // Shown instead of community_section_desc once already linked (direct
+    // user feedback, 2026-11-27): the original kept saying "link your
+    // GitHub account" even after already doing exactly that.
+    community_section_desc_linked: "Thanks for being part of the community. Vote on whether an update turned out healthy or problematic whenever you get the chance.",
     community_link: "Link GitHub account",
     community_unlink: "Unlink",
     community_linked_as: (username) => `Linked as @${username}`,
+    voter_stats_summary: (count) => (count === 1 ? "1 vote cast so far" : `${count} votes cast so far`),
     community_relink: "Re-link",
     community_link_expired_as: (username) =>
       `Your GitHub link (@${username}) is no longer valid. Re-link your account to keep voting.`,
@@ -383,6 +492,10 @@ export const TRANSLATIONS = {
     save: "Save",
     settings_saved_toast: "Settings saved",
     cancel_auto_install: "Cancel",
+    // The pending-update dialog's own button, next to Cancel, only while a
+    // failed AI safety check hasn't blocked or executed yet -- see
+    // install_manager.py's own async_retry_ai_check docstring.
+    retry_ai_check: "Try again",
     // The pending-update dialog's own button, next to Cancel -- forces
     // this one jump to evaluate as ready immediately, skipping the rest of
     // its postponement period. Not bare "Ready" (reads as a status, not an
@@ -421,6 +534,22 @@ export const TRANSLATIONS = {
     // entities at once (every "safe" update in the same batch), so
     // there's no one name to point at.
     tier_waiting_text: "Waiting for other updates to finish first",
+    // Shown instead of waiting_for_entity below specifically when
+    // rollout_manager.py's own tier-blocking entity is Home Assistant's
+    // own Backup Manager sensor (see that module's own
+    // _backup_in_progress_entity) -- naming it via waiting_for_entity's
+    // own generic phrasing would read as "Waiting for Backup Manager
+    // state to finish", technical and unclear about what's actually
+    // happening; this says the real, plain fact instead.
+    waiting_for_backup_text: "Waiting for backup to finish",
+    // Shown instead of the plain waiting_for_backup_text above once
+    // rollout_manager.py's own _entity_likely_causing_backup can confidently
+    // name whose backup it is -- deliberately not waiting_for_entity below
+    // (its own "Waiting for X to finish" phrasing, direct user feedback,
+    // 2026-11-24: that reads as waiting for X's whole *install*, when only
+    // X's own backup step is actually what's being waited on; X itself may
+    // keep installing well after its own backup finishes).
+    waiting_for_entity_backup_text: (name) => `Waiting for ${name} to finish backing up`,
     // Shown once an entity crosses rollout_manager.py's own
     // _STUCK_THRESHOLD (a Repair issue is raised at the same time, see
     // that module's own _async_maybe_raise_stuck_issue) -- deliberately
@@ -452,8 +581,13 @@ export const TRANSLATIONS = {
     // is queued (not yet its turn): no override, direct user feedback,
     // the queue must stay authoritative, not something a hurried click can
     // jump. "...to finish" (not just the bare name) -- direct user
-    // feedback, 2026-08-09: read ambiguously on its own.
-    rollout_queue_waiting: (name) => `Waiting for ${name} to finish`,
+    // feedback, 2026-08-09: read ambiguously on its own. Shared by the
+    // disruption-order tier gate's own "waiting" badge too, 2026-11-13
+    // (install_tiers.py, a separate gate from the Zigbee rollout queue
+    // this was originally written for) -- same "name the one thing you're
+    // actually waiting on" phrasing fits either gate equally well, no
+    // gate-specific wording to duplicate for the second one.
+    waiting_for_entity: (name) => `Waiting for ${name} to finish`,
     // Community-verdict fact rows (see communityVerdictLines for how these
     // get picked), read-only slice added 2026-07-22:
     // https://github.com/HA-Update-Manager/community-votes. Redesigned
@@ -498,13 +632,29 @@ export const TRANSLATIONS = {
     // logica niet overgenomen?".
     group_skipped: (count) => `${count} ${count === 1 ? "skipped update" : "skipped updates"}`,
     group_not_installable: (count) => `${count} ${count === 1 ? "not installable update" : "not installable updates"}`,
-    updates_empty: "No updates need attention, everything is up to date.",
+    // Shared by both empty states below (genuinely nothing left, or
+    // everything hidden by choice) -- direct user feedback: hiding
+    // skipped/not-installable updates is itself a deliberate choice, so
+    // "done" is still the honest headline experience either way; the body
+    // text right under it is what actually carries the distinction (and,
+    // for the filtered case, that those updates still genuinely exist).
+    updates_empty_title: "All caught up!",
+    updates_empty: "You're all caught up, nothing needs your attention right now.",
     // Shown instead of updates_empty whenever there genuinely are updates
     // but every one of them is currently hidden by the overflow (⋮) menu's
     // own Show skipped/Show not installable toggles -- direct user
     // feedback: with both switched off, the tab used to render nothing at
     // all, no message, indistinguishable from an actual empty state.
     updates_hidden_by_filter: "Every update is currently hidden. Open the ⋮ menu to show skipped or not installable updates.",
+    // The vote-nudge section underneath either empty state above (see
+    // _buildUpdatesEmptyState/_renderVoteNudgeCandidate) -- a direct
+    // question about the user's own experience with the update, not a
+    // flat instruction, matching the row+buttons right under it.
+    vote_nudge_heading: "How did this update treat you?",
+    // Skips to the next candidate without voting (see _advanceVoteNudge) --
+    // a plain, no-opinion way out for whoever genuinely doesn't know/care
+    // about this specific jump, distinct from either vote button above it.
+    vote_nudge_skip: "Skip",
     history_empty: "No updates logged yet.",
     // History's own date sections (see historySections), relative rather
     // than a fixed calendar date range in the heading itself, same spirit
@@ -555,8 +705,11 @@ export const TRANSLATIONS = {
     tab_history: "Historie",
     tab_settings: "Instellingen",
     refresh: "Vernieuwen",
-    checking_updates_toast: "Bezig met controleren op updates…",
+    refreshing_toast: "Update Manager wordt ververst…",
     refreshed_toast: "Update Manager ververst",
+    copy_settings_button: "Instellingen kopiëren",
+    copy_settings_toast: "Instellingen gekopieerd naar klembord",
+    copy_settings_failed_toast: "Kopiëren naar klembord mislukt",
     update_all_started_toast: (count) => (count === 1 ? "1 update wordt geïnstalleerd…" : `${count} updates worden geïnstalleerd…`),
     menu_show_skipped_updates: "Overgeslagen updates tonen",
     menu_show_not_installable_updates: "Niet-installeerbare updates tonen",
@@ -574,8 +727,8 @@ export const TRANSLATIONS = {
       return ["1.0.0 → 1.1.0", `${year}.${month}.0 → ${nextYear}.${nextMonth}.0`, "7sg82tw → 8dhw8wg"];
     },
     size_large_short: "Groot",
-    size_large_lead: "Een major-release, of een sprong die niet te classificeren is.",
-    size_large_examples: () => ["1.0.0 → 2.0.0"],
+    size_large_lead: "Een major-release, een herkende pre-release, of een sprong die niet te classificeren is.",
+    size_large_examples: () => ["1.0.0 → 2.0.0", "1.2.3 → 1.3.0-beta.1"],
     status_ready: "Klaar om te updaten",
     status_waiting_manual: (when) => `Klaar om te updaten ${when}`,
     status_waiting_soon: "Uitgesteld (bijna zo ver)",
@@ -599,14 +752,15 @@ export const TRANSLATIONS = {
       "Installeert direct zodra er een nieuwe versie beschikbaar is, en slaat daarbij de wachttijd en de community-stemcontrole helemaal over, ongeacht je overige auto-update-instellingen.",
     entity_list_configured_count: (count) => (count === 1 ? "1 entiteit" : `${count} entiteiten`),
     save: "Opslaan",
+    close: "Sluiten",
     field_wait_days_unit: "dagen",
     field_auto_install: "Automatisch updaten",
     auto_install_section_title: "Auto-update",
     auto_install_sizes_label: "Welke groottes installeer je automatisch?",
     field_trusted_voters: "Vertrouwde stemmers",
     field_trusted_voters_helper:
-      "GitHub-gebruikersnamen die je meer vertrouwt dan je eigen regels. Een probleemloze stem van een van hen overrult je eigen regels hierboven en installeert die sprong meteen automatisch, ook als iemand anders 'm als problematisch meldde.",
-    trusted_voters_configured_count: (count) => (count === 1 ? "1 vertrouwde stemmer" : `${count} vertrouwde stemmers`),
+      "GitHub-gebruikersnamen die je meer vertrouwt dan je eigen regels. Een probleemloze stem van een van hen installeert die sprong meteen automatisch, ook als iemand anders 'm als problematisch meldde.",
+    trusted_voters_configured_count: (count) => (count === 1 ? "1 gebruikersnaam" : `${count} gebruikersnamen`),
     field_hide_postponed: "Uitgestelde updates verbergen",
     field_hide_postponed_helper: "Verbergt 'm uit Home Assistants eigen update-telling tot 'ie klaar is.",
     field_ready_days_add: "Dag toevoegen",
@@ -621,10 +775,25 @@ export const TRANSLATIONS = {
     weekday_sunday_short: "Zondag",
     announce_hours_label: "Aankondigingstermijn",
     announce_hours_unit: "uur",
-    announce_hours_helper: "Hoelang je nog hebt om een geplande automatische installatie te annuleren.",
+    announce_hours_helper: "Hoelang dat venster duurt.",
+    announcement_section_label: "Aankondiging",
+    announcement_section_intro:
+      "Een update die klaarstaat om automatisch te installeren, wacht nog even voordat dat echt gebeurt. Dit is je venster om in te grijpen.",
+    ai_safety_check_entity_label: "AI-veiligheidscheck (optioneel)",
+    ai_safety_check_entity_helper: "Beoordeelt de release notes binnen dat venster en annuleert de installatie als daar een concrete reden voor is.",
+    ai_safety_check_entity_disabled_reason: "Vereist een aankondigingstermijn hoger dan 0 uur om tijd te hebben om te draaien.",
+    ai_safety_check_no_entity_hint: "Er bestaat nog geen ai_task-entity in deze Home Assistant.",
+    ai_safety_check_reason_button_label: "Details AI-veiligheidscheck",
+    ai_safety_check_reason_title: "AI-veiligheidscheck",
     dialog_timeline_update_available: "Update beschikbaar",
     dialog_timeline_auto_install: "Auto-install",
     dialog_timeline_held_back_pointer: "Tegengehouden door het communityoordeel.",
+    dialog_timeline_ai_check_passed: "AI-veiligheidscheck vond geen breaking changes.",
+    dialog_timeline_ai_check_failed: "AI-veiligheidscheck mislukt, update gaat door zoals gepland.",
+    dialog_timeline_ai_check_failed_no_release_notes: "AI-veiligheidscheck mislukt: er waren geen release notes beschikbaar.",
+    dialog_timeline_ai_check_failed_fetch_error: "AI-veiligheidscheck mislukt: de release notes konden niet worden opgehaald.",
+    dialog_timeline_cancelled: "Geannuleerd.",
+    dialog_timeline_cancelled_reason: (reason) => `Geannuleerd door AI-veiligheidscheck: ${reason}`,
     dialog_timeline_postponed: "Uitgesteld",
     dialog_timeline_postponed_detail: (required, current) =>
       `Vereist Home Assistant ${required}. Jij hebt nu ${current}.`,
@@ -641,12 +810,14 @@ export const TRANSLATIONS = {
     community_problematic_reasons_heading: "Gerapporteerde redenen",
     community_problematic_reasons_more: (count) => (count === 1 ? "+1 meer" : `+${count} meer`),
     community_report_toggle: "Meld een bekend probleem",
+    community_report_toggle_ai_reason: "Meld als bekend probleem",
     community_report_intro:
       "Weet je al dat deze update problemen gaat geven, bijvoorbeeld via de release notes? Meld dat vast voordat je 'm installeert, zodat anderen gewaarschuwd zijn voordat ze zelf updaten.",
     community_vote_healthy: "Markeer als probleemloos",
     community_vote_problematic: "Meld als problematisch",
     community_vote_problematic_update: "Werk je melding bij",
     community_vote_submit: "Versturen",
+    community_vote_cancel: "Annuleren",
     community_vote_confirmed_healthy: (updated, ownRepoHealthyVote) => {
       if (ownRepoHealthyVote) {
         return "Gemarkeerd als probleemloos. Als maker telt dit niet mee voor de community-telling, maar toch bedankt!";
@@ -666,19 +837,19 @@ export const TRANSLATIONS = {
     vote_reason_other: "Anders",
     dialog_release_announcement: "Release-aankondiging openen",
     dialog_history_heading: "Geschiedenis",
-    dialog_history_auto: "Automatisch geüpdatet",
+    dialog_history_auto: "Auto-update",
     dialog_history_changelog: "Changelog bekijken",
     dialog_history_installed_at: "Geïnstalleerd",
     dialog_history_method_label: "Installatiemethode",
     dialog_history_method_manual: "Handmatig",
-    dialog_history_method_rules: "Automatisch, je eigen regels",
-    dialog_history_method_trusted: (names) => `Automatisch, vertrouwde stem van ${names}`,
-    dialog_history_method_whitelist: "Automatisch, altijd-updaten-lijst",
+    dialog_history_method_rules: "Auto-update (eigen regels)",
+    dialog_history_method_trusted: (names) => `Auto-update (vertrouwde stem van ${names})`,
+    dialog_history_method_whitelist: "Auto-update (altijd)",
     dialog_history_backup_label: "Back-up",
     dialog_history_backup_yes: "Gemaakt voor het installeren",
-    dialog_history_backup_no: "Niet ondersteund door deze entiteit",
     dialog_release_notes_heading: "Release notes",
-    dialog_release_notes_heading_version: (v) => `Release notes v${v}`,
+    dialog_release_notes_heading_version: (v) => `Release notes ${v}`,
+    dialog_release_notes_heading_jump: (jump) => `Release notes ${jump}`,
     dialog_upstream_release_notes: (repo) => `Eigen release notes van ${repo}:`,
     dialog_community_heading: "Community",
     list_and: "en",
@@ -686,15 +857,21 @@ export const TRANSLATIONS = {
     dialog_menu_marketplace: "Marketplace",
     dialog_menu_visit: "Bezoeken",
     dialog_menu_repository: "Repository",
+    dialog_menu_about: "Over",
+    dialog_menu_automations_count: (n) => `Automatiseringen (${n})`,
+    dialog_menu_scripts_count: (n) => `Scripts (${n})`,
+    dialog_menu_blueprints: "Blueprints",
     dialog_menu_issue_tracker: "Issues",
     dialog_menu_issue_tracker_count: (n) => `Issues (${n})`,
     paused_banner: "Update Manager staat gepauzeerd. Niets hieronder wordt automatisch geüpdatet, aangekondigd of verborgen.",
     community_section_title: "Help anderen",
     community_section_desc:
       "Word onderdeel van de community: koppel je GitHub-account om te stemmen of een update probleemloos of problematisch bleek.",
+    community_section_desc_linked: "Bedankt dat je deel uitmaakt van de community. Stem zo nu en dan of een update probleemloos of problematisch bleek.",
     community_link: "GitHub-account koppelen",
     community_unlink: "Ontkoppelen",
     community_linked_as: (username) => `Gekoppeld als @${username}`,
+    voter_stats_summary: (count) => (count === 1 ? "1 stem uitgebracht tot nu toe" : `${count} stemmen uitgebracht tot nu toe`),
     community_relink: "Opnieuw koppelen",
     community_link_expired_as: (username) =>
       `Je GitHub-koppeling (@${username}) is niet meer geldig. Koppel je account opnieuw om te kunnen blijven stemmen.`,
@@ -716,6 +893,7 @@ export const TRANSLATIONS = {
     save: "Opslaan",
     settings_saved_toast: "Instellingen opgeslagen",
     cancel_auto_install: "Annuleren",
+    retry_ai_check: "Opnieuw proberen",
     dialog_force_ready: "Nu klaar",
     dialog_open_update: "Update openen",
     dialog_skip: "Overslaan",
@@ -729,6 +907,8 @@ export const TRANSLATIONS = {
       count === 1 ? "1 update wordt klaar gemarkeerd…" : `${count} updates worden klaar gemarkeerd…`,
     installing_section_title: "Bezig met installeren",
     tier_waiting_text: "Wacht tot andere updates eerst klaar zijn",
+    waiting_for_backup_text: "Wacht tot back-up klaar is",
+    waiting_for_entity_backup_text: (name) => `Wacht tot ${name} klaar is met back-uppen`,
     stuck_waiting_text: (duration) => `Installeert al ${duration}, langer dan gebruikelijk`,
     duration_hours_minutes: (hours, minutes) => `${hours}u ${minutes}m`,
     duration_minutes: (minutes) => `${minutes}m`,
@@ -737,7 +917,7 @@ export const TRANSLATIONS = {
       "Is dit een batterij-gevoed apparaat? Dan moet het misschien eerst wakker gemaakt worden (bijvoorbeeld door op een knopje op het apparaat te drukken) voordat de update daadwerkelijk kan starten.",
     dialog_stuck_body_neutral: "Dit kan nog gewoon goedkomen. Wil je niet langer wachten, dan gaat de rest van de wachtrij verder.",
     dialog_stop_waiting: "Stop met wachten",
-    rollout_queue_waiting: (name) => `Wacht tot ${name} klaar is`,
+    waiting_for_entity: (name) => `Wacht tot ${name} klaar is`,
     community_verdict_healthy: (count) =>
       `${count} ${count === 1 ? "persoon meldt" : "mensen melden"} deze sprong als probleemloos.`,
     community_verdict_problematic: (count) =>
@@ -755,8 +935,11 @@ export const TRANSLATIONS = {
     group_skipped: (count) => `${count} ${count === 1 ? "overgeslagen update" : "overgeslagen updates"}`,
     group_not_installable: (count) =>
       `${count} ${count === 1 ? "niet installeerbare update" : "niet installeerbare updates"}`,
-    updates_empty: "Geen updates die aandacht nodig hebben, alles is up-to-date.",
+    updates_empty_title: "Helemaal bij!",
+    updates_empty: "Je bent helemaal bij, niets heeft nu je aandacht nodig.",
     updates_hidden_by_filter: "Alle updates zijn nu verborgen. Open het ⋮-menu om overgeslagen of niet-installeerbare updates te tonen.",
+    vote_nudge_heading: "Hoe is deze update bevallen?",
+    vote_nudge_skip: "Overslaan",
     history_empty: "Nog geen updates gelogd.",
     history_section_today: "Vandaag",
     history_section_yesterday: "Gisteren",

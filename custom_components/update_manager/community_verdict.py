@@ -37,7 +37,6 @@ from datetime import timedelta
 from typing import Any
 
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 # async_fetch_verdict_uncached's own empty return: (verdict, other_jumps,
 # trusted_vote, trusted_voters_matched, problematic_reasons, my_reason,
@@ -67,6 +66,8 @@ from .community_verdict_payload import (
     trusted_vote_from_payload,
     verdict_from_payload,
 )
+from .cache_freshness import is_cache_fresh
+from .community_votes_api import async_fetch_public_json
 from .const import DOMAIN
 from .device_identity import resolve_full_identity
 from .entity_rename import relabel_key
@@ -85,21 +86,6 @@ VOTES_REPO_RAW_BASE = "https://raw.githubusercontent.com/HA-Update-Manager/commu
 _REFRESH_INTERVAL = timedelta(hours=1)
 
 
-async def _fetch_json(hass: HomeAssistant, url: str) -> dict[str, Any] | None:
-    """Raw fetch, no caching: shared by every read below (found by review:
-    _verdict.json's own fetch and the later per-voter one had copied the
-    same 404/raise_for_status/json(content_type=None) block). None only
-    for a confirmed 404 -- everything else (timeout, 5xx, DNS hiccup) is
-    re-raised, since callers handle a transient failure differently (one
-    falls back to a stale cached value, others just treat it as a miss)."""
-    session = async_get_clientsession(hass)
-    async with session.get(url, timeout=10) as response:
-        if response.status == 404:
-            return None
-        response.raise_for_status()
-        return await response.json(content_type=None)
-
-
 async def _fetch_to_version_json(hass: HomeAssistant, to_version_path: str) -> dict[str, Any] | None:
     """The whole destination-version payload -- every jump (from_version)
     that's been rated for it, and every voter's own entry within each jump.
@@ -107,8 +93,24 @@ async def _fetch_to_version_json(hass: HomeAssistant, to_version_path: str) -> d
     (my own jump's verdict, a specific username's vote, other jumps to the
     same destination) fetches this once and extracts from it via
     community_verdict_payload.py's own pure helpers, rather than each doing
-    its own separate request."""
-    return await _fetch_json(hass, f"{VOTES_REPO_RAW_BASE}/votes/{to_version_path}.json")
+    its own separate request.
+
+    For a "hacs"-category path specifically: tries community-votes' own
+    future "marketplace" category first (same owner/repo/version shape,
+    just a different leading path segment, see hacs_identity.py's own
+    category string), falling back to the still-canonical "hacs" path on a
+    clean 404. community-votes hasn't migrated yet (planned ~2027-01-01),
+    so today this "marketplace" attempt always 404s and silently falls
+    through. Built now, ahead of time, specifically so that migration
+    needs no matching ha-update-manager release of its own: once
+    community-votes actually moves a jump's data, any already-updated
+    client (this one) picks it up immediately, the next time it fetches."""
+    if to_version_path.startswith("hacs/"):
+        marketplace_path = "marketplace/" + to_version_path[len("hacs/") :]
+        marketplace_payload = await async_fetch_public_json(hass, f"{VOTES_REPO_RAW_BASE}/votes/{marketplace_path}.json")
+        if marketplace_payload is not None:
+            return marketplace_payload
+    return await async_fetch_public_json(hass, f"{VOTES_REPO_RAW_BASE}/votes/{to_version_path}.json")
 
 
 async def async_fetch_vote_for_jump_key(
@@ -224,10 +226,7 @@ class CommunityVerdictManager:
 
     def _fresh_cached(self, entity_id: str, to_version: str, from_version: str) -> tuple[bool, Any]:
         record = self._cached_record(entity_id, to_version, from_version)
-        if record is None:
-            return False, None
-        fetched_at = dt_util.parse_datetime(record.get("fetched_at", ""))
-        if fetched_at is None or dt_util.utcnow() - fetched_at >= _REFRESH_INTERVAL:
+        if record is None or not is_cache_fresh(record.get("fetched_at"), _REFRESH_INTERVAL):
             return False, None
         return True, record.get("verdict")
 
@@ -293,7 +292,7 @@ class CommunityVerdictManager:
             if is_fresh:
                 return cached_verdict
 
-        identity = resolve_full_identity(self.hass, entity_id, release_url, latest_version, installed_version)
+        identity = await resolve_full_identity(self.hass, entity_id, release_url, latest_version, installed_version)
         if identity is None:
             await self._async_remember(entity_id, latest_version, installed_version, None)
             return None

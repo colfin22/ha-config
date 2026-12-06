@@ -11,7 +11,8 @@ from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from ..flow_access import flow_soc, flow_w
+from ..flow_access import flow_section, flow_soc, flow_w
+from ..measurement_evidence import energy_value, finite_number
 from .forecast_v21_shadow import evaluate_shadow
 from .forecast_v21_weather import summarize_weather_history
 
@@ -114,11 +115,7 @@ class PredictionAccuracyEngine:
 
     @staticmethod
     def _num(value: Any) -> float | None:
-        try:
-            number = float(value)
-            return number if number == number else None
-        except (TypeError, ValueError):
-            return None
+        return finite_number(value)
 
     @staticmethod
     def _accuracy(predicted: float | None, actual: float | None, metric: str = "") -> float | None:
@@ -140,9 +137,10 @@ class PredictionAccuracyEngine:
 
     def _actual(self) -> dict[str, float | None]:
         flow = self.core.energy_flow.summary() or {}
+        home = flow_w(flow, "house_power") if flow_section(flow).get("house_power_source") == "measured" else None
         return {
             "solar": flow_w(flow, "solar_power"),
-            "home": flow_w(flow, "house_power"),
+            "home": energy_value(home),
             "grid_import": flow_w(flow, "grid_import_power"),
             "grid_export": flow_w(flow, "grid_export_power"),
             "battery_soc": flow_soc(flow),
@@ -225,6 +223,7 @@ class PredictionAccuracyEngine:
                 "errors": errors,
                 "predicted": predicted,
                 "actual": dict(actual),
+                "home_measurement_source": "measured" if actual.get("home") is not None else None,
             })
             changed = True
         if len(keep) != len(self._pending):
@@ -235,14 +234,8 @@ class PredictionAccuracyEngine:
 
     def _canonical_daily_rows(self) -> list[dict[str, Any]]:
         analytics = getattr(self.core, "analytics", None)
-        if analytics is None or not callable(getattr(analytics, "summary", None)):
-            return []
-        try:
-            summary = analytics.summary() or {}
-        except Exception:
-            return []
-        rows = list(((summary.get("chart_history") or {}).get("total") or []))
-        return [dict(row) for row in rows if isinstance(row, dict) and row.get("date")]
+        read = getattr(analytics, "completed_comparison_measurements", None)
+        return read() if callable(read) else []
 
     @classmethod
     def _frozen_daily_weather_evidence(cls, row: dict[str, Any]) -> dict[str, Any]:
@@ -300,7 +293,7 @@ class PredictionAccuracyEngine:
         rows = {str(r.get("date")): r for r in self._canonical_daily_rows()}
         keep: deque[dict[str, Any]] = deque(maxlen=self._daily_pending.maxlen)
         matured = False
-        today = now.astimezone().date().isoformat()
+        today = dt_util.as_local(now).date().isoformat()
         for pending in self._daily_pending:
             target = str(pending.get("target_date") or "")
             if not target or target >= today:
@@ -309,12 +302,21 @@ class PredictionAccuracyEngine:
             if actual_row is None:
                 keep.append(pending); continue
             predicted = pending.get("predicted") or {}
-            actual = {
-                "solar_kwh": self._num(actual_row.get("solar_energy_kwh")),
-                "home_kwh": self._num(actual_row.get("house_energy_kwh")),
-                "grid_import_kwh": self._num(actual_row.get("grid_import_energy_kwh")),
-                "grid_export_kwh": self._num(actual_row.get("grid_export_energy_kwh")),
+            fields = {
+                "solar_kwh": "solar_energy_kwh",
+                "home_kwh": "house_energy_kwh",
+                "grid_import_kwh": "grid_import_energy_kwh",
+                "grid_export_kwh": "grid_export_energy_kwh",
             }
+            evidence = actual_row.get("measurement_provenance") or {}
+            actual = {
+                key: energy_value(actual_row.get(field)) if evidence.get(field) else None
+                for key, field in fields.items()
+            }
+            if not any(value is not None for value in actual.values()):
+                keep.append(pending)
+                continue
+            provenance = {key: evidence[field] for key, field in fields.items() if actual[key] is not None}
             metrics,errors={},{}
             for key in actual:
                 pred,act=self._num(predicted.get(key)),actual.get(key)
@@ -323,7 +325,7 @@ class PredictionAccuracyEngine:
                 scale=max(abs(act),abs(pred),0.25)
                 metrics[key]=round(max(0.0,100.0-abs(act-pred)/scale*100.0),1)
                 errors[key]=round(act-pred,3)
-            self._daily_samples.append({"target_date":target,"forecast_created_at":pending.get("created_at"),"predicted":predicted,"actual":actual,"metrics":metrics,"errors":errors,"evidence_method":pending.get("evidence_method"),
+            self._daily_samples.append({"target_date":target,"forecast_created_at":pending.get("created_at"),"predicted":predicted,"actual":actual,"actual_provenance":provenance,"metrics":metrics,"errors":errors,"evidence_method":pending.get("evidence_method"),
                 "weather_coverage":pending.get("weather_coverage"),
                 "weather_coverage_source":pending.get("weather_coverage_source"),
                 "weather_matched_hours":pending.get("weather_matched_hours"),
@@ -564,6 +566,95 @@ class PredictionAccuracyEngine:
                 if len(frozen) != len(hours):
                     result = {"status": "invalid_hourly_evidence", "target_date": target, "reason": invalid_reason or "incomplete_rows", "accepted_hours": len(frozen)}
                     break
+                # Freeze cloud-divisor alternatives only when the same pre-day
+                # target has complete timestamp-aligned hourly evidence.
+                # Never derive missing historical weather or backfill old days.
+                cloud_path = (((day.get("solar_forecast_diagnostics") or {})
+                               .get("forecast_correction_candidate") or {})
+                              .get("v2_calculation_path_audit") or {})
+                cloud_diag = cloud_path.get("v21_cloud_sensitivity") or {}
+                cloud_rows = cloud_diag.get("hours") or []
+                cloud_status = "incomplete_evidence"
+                cloud_reason = "missing_or_incomplete_cloud_sensitivity"
+                if (cloud_diag.get("status") == "available_read_only"
+                        and cloud_diag.get("target_date") == target
+                        and len(cloud_rows) == len(frozen)):
+                    indexed = {}
+                    for cloud_row in cloud_rows:
+                        stamp = self._parse_time(cloud_row.get("time")) if isinstance(cloud_row, dict) else None
+                        if stamp is None or stamp.isoformat() in indexed:
+                            indexed = {}
+                            break
+                        indexed[stamp.isoformat()] = cloud_row
+                    if len(indexed) == len(frozen):
+                        candidate_hours = []
+                        for hour in frozen:
+                            match = indexed.get(hour["start_utc"])
+                            if match is None:
+                                break
+                            a = self._num(match.get("candidate_a_w"))
+                            b = self._num(match.get("candidate_b_w"))
+                            if a is None or b is None or not all(math.isfinite(v) and v >= 0 for v in (a,b)):
+                                break
+                            candidate_hours.append((a,b))
+                        if len(candidate_hours) == len(frozen):
+                            for hour, (a,b) in zip(frozen,candidate_hours):
+                                hour["cloud_divisor_170_w"] = round(a,3)
+                                hour["cloud_divisor_200_w"] = round(b,3)
+                            cloud_status = "frozen"
+                            cloud_reason = None
+                        else:
+                            cloud_reason = "hourly_timestamp_or_value_mismatch"
+                    else:
+                        cloud_reason = "hourly_timestamp_mismatch"
+                cloud_experiment = {
+                    "status": cloud_status, "reason": cloud_reason,
+                    "model": "same_v2_baseline_cloud_divisor_sensitivity",
+                    "divisors": {"production":150,"a":170,"b":200},
+                    "production_applied":False,"control_permission":False,
+                    "accuracy_validated":False,"no_retroactive_backfill":True,
+                }
+                # V3 is frozen from the identical forecast summary and pre-day
+                # timestamps as V2. Incomplete/mismatched evidence fails closed.
+                v3_diag = cloud_path.get("v3_forecast_candidate") or {}
+                v3_rows = v3_diag.get("hours") or []
+                v3_status = "incomplete_evidence"
+                v3_reason = "missing_or_incomplete_v3_candidate"
+                if (v3_diag.get("status") == "candidate_available"
+                        and v3_diag.get("target_date") == target
+                        and isinstance(v3_rows, list) and len(v3_rows) == len(frozen)):
+                    indexed_v3 = {}
+                    for candidate_row in v3_rows:
+                        stamp = self._parse_time(candidate_row.get("time")) if isinstance(candidate_row, dict) else None
+                        if stamp is None or stamp.isoformat() in indexed_v3:
+                            indexed_v3 = {}
+                            break
+                        indexed_v3[stamp.isoformat()] = candidate_row
+                    if len(indexed_v3) == len(frozen):
+                        values_v3 = []
+                        for hour in frozen:
+                            match = indexed_v3.get(hour["start_utc"])
+                            if match is None:
+                                break
+                            value = self._num(match.get("candidate_w"))
+                            reference = self._num(match.get("v2_reference_w"))
+                            if (value is None or reference is None
+                                    or not all(math.isfinite(x) and x >= 0 for x in (value, reference))
+                                    or abs(reference - hour["original_w"]) > 1.0):
+                                break
+                            values_v3.append(value)
+                        if len(values_v3) == len(frozen):
+                            for hour, value in zip(frozen, values_v3):
+                                hour["v3_candidate_w"] = round(value, 3)
+                            v3_status, v3_reason = "frozen", None
+                        else:
+                            v3_reason = "timestamp_value_or_v2_reference_mismatch"
+                    else:
+                        v3_reason = "hourly_timestamp_mismatch"
+                v3_experiment = {"status": v3_status, "reason": v3_reason,
+                                 "model": "nonlinear_cloud_diffuse_floor_v2",
+                                 "production_applied": False, "control_permission": False,
+                                 "accuracy_validated": False, "no_retroactive_backfill": True}
                 # Capture the array candidate in the SAME immutable pre-day
                 # evidence event as the existing V2 hourly forecast. The
                 # candidate is not recalculated when evaluating later actuals.
@@ -581,6 +672,8 @@ class PredictionAccuracyEngine:
                         "candidate_kwh": round(sum(h.get("independent_radiation_w", 0.0) for h in frozen) / 1000, 3) if radiation_valid else None,
                         "production_applied": False, "control_permission": False,
                         "accuracy_validated": False, "no_retroactive_backfill": True},
+                    "v2_cloud_divisor_experiment": cloud_experiment,
+                    "v3_forecast_experiment": v3_experiment,
                     "v21_guard_experiment": {"status": "frozen" if shadow_valid else "incomplete_evidence",
                         "model": "v21_diffuse_and_ceiling_comparison", "production_applied": False,
                         "control_permission": False, "accuracy_validated": False,
@@ -752,6 +845,45 @@ class PredictionAccuracyEngine:
                         "comparison_source": "same_reconciled_recorder_hourly_actuals",
                         "accuracy_validated": False, "production_applied": False,
                         "control_permission": False}
+                # Score immutable cloud-divisor variants against the same
+                # reconciled hourly actuals; no retroactive recalculation.
+                cloud_experiment = item.get("v2_cloud_divisor_experiment") or {}
+                if cloud_experiment.get("status") == "frozen" and all(
+                    "cloud_divisor_170_w" in h and "cloud_divisor_200_w" in h for h in hours
+                ):
+                    actual_total = sum(r["actual_kwh"] for r in pairs)
+                    values = {"v2":sum(h["original_w"] for h in hours)/1000,
+                              "a":sum(h["cloud_divisor_170_w"] for h in hours)/1000,
+                              "b":sum(h["cloud_divisor_200_w"] for h in hours)/1000}
+                    cloud_experiment["accuracy"] = {
+                        "actual_daily_kwh":round(actual_total,3),
+                        "variants":{name:{"forecast_kwh":round(value,3),
+                            "absolute_error_kwh":round(abs(value-actual_total),3),
+                            "signed_error_kwh":round(value-actual_total,3)}
+                            for name,value in values.items()},
+                        "comparison_source":"same_reconciled_recorder_hourly_actuals",
+                        "production_applied":False,"control_permission":False,
+                        "accuracy_validated":False}
+                # V3 vs V2: immutable pre-day hourly predictions and identical
+                # reconciled Recorder actuals, never a live reforecast.
+                v3_experiment = item.get("v3_forecast_experiment") or {}
+                if v3_experiment.get("status") == "frozen" and all(
+                    "v3_candidate_w" in h for h in hours
+                ):
+                    actual_total = sum(r["actual_kwh"] for r in pairs)
+                    v2_total = sum(h["original_w"] for h in hours) / 1000
+                    v3_total = sum(h["v3_candidate_w"] for h in hours) / 1000
+                    v3_experiment["accuracy"] = {
+                        "actual_daily_kwh": round(actual_total, 3),
+                        "v2_frozen_kwh": round(v2_total, 3),
+                        "v3_frozen_kwh": round(v3_total, 3),
+                        "v2_absolute_error_kwh": round(abs(v2_total - actual_total), 3),
+                        "v3_absolute_error_kwh": round(abs(v3_total - actual_total), 3),
+                        "v2_signed_error_kwh": round(v2_total - actual_total, 3),
+                        "v3_signed_error_kwh": round(v3_total - actual_total, 3),
+                        "comparison_source": "same_reconciled_recorder_hourly_actuals",
+                        "production_applied": False, "control_permission": False,
+                        "accuracy_validated": False}
                 # Score only shadow variants frozen in the same pre-day event.
                 experiment = item.get("v21_guard_experiment") or {}
                 if experiment.get("status") == "frozen" and all(
@@ -1034,6 +1166,46 @@ class PredictionAccuracyEngine:
                 "production_applied": False, "accuracy_validated": False,
                 "control_permission": False}
 
+    def _v3_forecast_experiment_summary(self) -> dict[str, Any]:
+        rows = [r for r in self._hourly_frozen if
+                (r.get("v3_forecast_experiment") or {}).get("status") == "frozen"]
+        paired = [r for r in rows if isinstance(
+            (r.get("v3_forecast_experiment") or {}).get("accuracy"), dict)]
+        accuracy = [r["v3_forecast_experiment"]["accuracy"] for r in paired]
+        n = len(accuracy)
+        def avg(key):
+            return round(sum(a[key] for a in accuracy) / n, 3) if n else None
+        return {"status": "forward_comparison" if n else "awaiting_frozen_actual_pairs",
+                "frozen_days": len(rows), "matched_days": n,
+                "mae_kwh": {"v2": avg("v2_absolute_error_kwh"),
+                            "v3": avg("v3_absolute_error_kwh")},
+                "mean_signed_error_kwh": {"v2": avg("v2_signed_error_kwh"),
+                                          "v3": avg("v3_signed_error_kwh")},
+                "v2_wins": sum(a["v2_absolute_error_kwh"] < a["v3_absolute_error_kwh"] for a in accuracy),
+                "v3_wins": sum(a["v3_absolute_error_kwh"] < a["v2_absolute_error_kwh"] for a in accuracy),
+                "ties": sum(a["v3_absolute_error_kwh"] == a["v2_absolute_error_kwh"] for a in accuracy),
+                "recent": [{"target_date": r.get("target_date"),
+                            **r["v3_forecast_experiment"]["accuracy"]} for r in paired[-14:]],
+                "source": "immutable_hourly_frozen_storage",
+                "no_retroactive_backfill": True, "production_applied": False,
+                "control_permission": False, "accuracy_validated": False}
+
+    def _cloud_divisor_experiment_summary(self) -> dict[str, Any]:
+        rows = [r for r in self._hourly_frozen if
+                (r.get("v2_cloud_divisor_experiment") or {}).get("status") == "frozen"]
+        paired = [r for r in rows if
+                  isinstance((r.get("v2_cloud_divisor_experiment") or {}).get("accuracy"),dict)]
+        def mae(name):
+            return round(sum(r["v2_cloud_divisor_experiment"]["accuracy"]["variants"][name]["absolute_error_kwh"]
+                             for r in paired)/len(paired),3) if paired else None
+        return {"status":"forward_comparison" if paired else "awaiting_frozen_actual_pairs",
+                "frozen_days":len(rows),"matched_days":len(paired),
+                "mae_kwh":{"v2":mae("v2"),"a_170":mae("a"),"b_200":mae("b")},
+                "recent":[{"target_date":r.get("target_date"),
+                           **r["v2_cloud_divisor_experiment"]["accuracy"]} for r in paired[-7:]],
+                "source":"immutable_hourly_frozen_storage","no_retroactive_backfill":True,
+                "production_applied":False,"control_permission":False,"accuracy_validated":False}
+
     def _guard_experiment_summary(self) -> dict[str, Any]:
         rows = [r for r in self._hourly_frozen if (r.get("v21_guard_experiment") or {}).get("status") == "frozen"]
         paired = [r for r in rows if (r.get("v21_guard_experiment") or {}).get("accuracy")]
@@ -1072,6 +1244,8 @@ class PredictionAccuracyEngine:
             "array_candidate_forward_evidence": self._array_candidate_forward_summary(),
             "array_candidate_paired_comparison": self._array_candidate_paired_comparison(),
             "v21_guard_experiment": self._guard_experiment_summary(),
+            "v2_cloud_divisor_forward_evidence": self._cloud_divisor_experiment_summary(),
+            "v3_forecast_forward_evidence": self._v3_forecast_experiment_summary(),
             "production_applied": False, "control_permission": False,
         }
 
@@ -1085,19 +1259,29 @@ class PredictionAccuracyEngine:
             self._summary["cloud_model_accuracy"] = self._cloud_comparison_summary()
             self._summary["updated_at"] = now.isoformat()
 
+    def _qualified_daily_samples(self) -> list[dict[str, Any]]:
+        """Exclude legacy outcomes whose frozen actuals have no metric provenance."""
+        return [row for row in self._daily_samples if row.get("actual_provenance")]
+
+    @staticmethod
+    def _qualified_solar_outcomes(rows) -> list[dict[str, Any]]:
+        return [row for row in rows if row.get("actual_source") in {
+            "qualified_frozen_daily_sample", "qualified_canonical_completed_day",
+        }]
+
     def _frozen_completed_day_solar_actual(self, target: str, rows: dict) -> tuple[float | None, str]:
         """Reuse the canonical daily actual frozen before later Recorder revisions."""
-        for sample in self._daily_samples:
+        for sample in self._qualified_daily_samples():
             if sample.get("target_date") != target:
                 continue
             value = self._num((sample.get("actual") or {}).get("solar_kwh"))
             if value is not None and math.isfinite(value) and value >= 0:
-                return value, "frozen_daily_sample"
+                return value, "qualified_frozen_daily_sample"
         row = rows.get(target)
-        value = self._num(row.get("solar_energy_kwh")) if row else None
+        value = energy_value(row.get("solar_energy_kwh")) if row and (row.get("measurement_provenance") or {}).get("solar_energy_kwh") else None
         if value is None or not math.isfinite(value) or value < 0:
             return None, "missing_canonical_daily_total"
-        return value, "canonical_completed_day"
+        return value, "qualified_canonical_completed_day"
 
     def _mature_cloud_comparisons(self, now: datetime) -> None:
         today = dt_util.as_local(now).date().isoformat()
@@ -1123,16 +1307,17 @@ class PredictionAccuracyEngine:
             self._schedule_save()
 
     def _cloud_comparison_summary(self) -> dict[str, Any]:
+        outcomes = self._qualified_solar_outcomes(self._cloud_outcomes)
         result = {}
         for model in ("current", "candidate_a", "candidate_b"):
-            errors = [float(o["errors_kwh"][model]) for o in self._cloud_outcomes if model in (o.get("errors_kwh") or {})]
+            errors = [float(o["errors_kwh"][model]) for o in outcomes if model in (o.get("errors_kwh") or {})]
             result[model] = {"matched_days": len(errors),
                 "mean_absolute_error_kwh": round(sum(map(abs, errors))/len(errors), 3) if errors else None,
                 "mean_signed_error_kwh": round(sum(errors)/len(errors), 3) if errors else None}
         return {"models": result, "pending_count": len(self._cloud_pending),
-            "matched_count": len(self._cloud_outcomes),
+            "matched_count": len(outcomes),
             "pending": list(self._cloud_pending)[-3:],
-            "recent_outcomes": list(self._cloud_outcomes)[-14:],
+            "recent_outcomes": outcomes[-14:],
             "status": "Read-only; no production correction",
             "capture_window": "22:00–23:59 Home Assistant local time",
             "actual_source": "canonical_completed_day_recorder_solar_energy",
@@ -1156,6 +1341,7 @@ class PredictionAccuracyEngine:
             # Read-only provenance audit: never backfill missing historical
             # weather coverage from today's weather or a later forecast.
             audit = {"stored_daily_samples": len(self._daily_samples),
+                     "excluded_legacy_daily_samples": len(self._daily_samples) - len(self._qualified_daily_samples()),
                      "pending_daily_forecasts": len(self._daily_pending),
                      "rejections": {"missing_forecast": 0, "missing_actual": 0,
                                     "missing_weather_coverage": 0,
@@ -1165,10 +1351,10 @@ class PredictionAccuracyEngine:
                      "qualified_pre_day_days": 0,
                      "history_source": "prediction_accuracy_daily_samples",
                      "legacy_samples_without_coverage": sum(
-                         1 for sample in self._daily_samples
+                         1 for sample in self._qualified_daily_samples()
                          if self._num(sample.get("weather_coverage")) is None),
                      "weather_qualified_samples": sum(
-                         1 for sample in self._daily_samples
+                         1 for sample in self._qualified_daily_samples()
                          if self._num(sample.get("weather_coverage")) is not None),
                      "pending_with_frozen_weather_evidence": sum(
                          1 for pending in self._daily_pending
@@ -1206,7 +1392,7 @@ class PredictionAccuracyEngine:
                      "weather_coverage": self._num(item.get("weather_coverage")),
                      "weather_coverage_source": item.get("weather_coverage_source"),
                      "forecast_created_at": item.get("forecast_created_at")}
-                    for item in list(self._daily_samples)[-5:]
+                    for item in list(self._qualified_daily_samples())[-5:]
                 ],
                 "note": "Read-only; no historical samples or pending snapshots modified",
             }
@@ -1235,7 +1421,7 @@ class PredictionAccuracyEngine:
             history = []
             from homeassistant.util import dt as dt_util
             qualified_dates = set()
-            for sample in self._daily_samples:
+            for sample in self._qualified_daily_samples():
                 predicted = self._num((sample.get("predicted") or {}).get("solar_kwh"))
                 actual = self._num((sample.get("actual") or {}).get("solar_kwh"))
                 wc = self._num(sample.get("weather_coverage"))
@@ -1286,7 +1472,7 @@ class PredictionAccuracyEngine:
                     target_date=target,
                     baseline_kwh=current,
                     weather_coverage=(coverage / 100.0 if coverage is not None and 0 <= coverage <= 100 else None),
-                    samples=list(self._daily_samples),
+                    samples=list(self._qualified_daily_samples()),
                     local_timezone=local_tz,
                 )
                 result["v21_comparison_diagnostic"] = comparison
@@ -1419,8 +1605,8 @@ class PredictionAccuracyEngine:
     def _daily_accuracy_summary(self) -> dict[str, Any]:
         result={}
         for key in ("solar_kwh","home_kwh","grid_import_kwh","grid_export_kwh"):
-            vals=[(s.get("metrics") or {}).get(key) for s in self._daily_samples if isinstance((s.get("metrics") or {}).get(key),(int,float))]
-            errs=[(s.get("errors") or {}).get(key) for s in self._daily_samples if isinstance((s.get("errors") or {}).get(key),(int,float))]
+            vals=[(s.get("metrics") or {}).get(key) for s in self._qualified_daily_samples() if isinstance((s.get("metrics") or {}).get(key),(int,float))]
+            errs=[(s.get("errors") or {}).get(key) for s in self._qualified_daily_samples() if isinstance((s.get("errors") or {}).get(key),(int,float))]
             mean=sum(errs)/len(errs) if errs else None
             result[key]={"accuracy_percent":round(sum(vals)/len(vals),1) if vals else None,"matched_days":len(vals),"mean_error_kwh":round(mean,3) if mean is not None else None,"mean_absolute_error_kwh":round(sum(abs(x) for x in errs)/len(errs),3) if errs else None,"bias_direction":"balanced" if mean is None or abs(mean)<0.15 else "under_forecast" if mean>0 else "over_forecast"}
         return result
@@ -1432,7 +1618,7 @@ class PredictionAccuracyEngine:
         against inverter counters; therefore the model is never control-eligible.
         """
         records = []
-        for row in self._daily_samples:
+        for row in self._qualified_daily_samples():
             predicted = self._num((row.get("predicted") or {}).get("solar_kwh"))
             actual = self._num((row.get("actual") or {}).get("solar_kwh"))
             created = self._parse_time(row.get("forecast_created_at"))
@@ -1484,7 +1670,7 @@ class PredictionAccuracyEngine:
         This is diagnostic only and does not rewrite existing history.
         """
         daily = {}
-        for row in self._daily_samples:
+        for row in self._qualified_daily_samples():
             date = row.get("target_date")
             value = self._num((row.get("actual") or {}).get("solar_kwh"))
             if isinstance(date, str) and value is not None and math.isfinite(value):
@@ -1494,7 +1680,7 @@ class PredictionAccuracyEngine:
             ("cloud", self._cloud_outcomes),
             ("forward_shadow", self._forward_shadow_outcomes),
         ):
-            for row in outcomes:
+            for row in self._qualified_solar_outcomes(outcomes):
                 date = row.get("target_date")
                 value = self._num(row.get("actual_kwh"))
                 if date not in daily or value is None or not math.isfinite(value):
@@ -1531,7 +1717,7 @@ class PredictionAccuracyEngine:
             # Train only on earlier completed days. Exclude the target date
             # and any future dates, even if a corrupt record exists.
             historical = []
-            for row in self._daily_samples:
+            for row in self._qualified_daily_samples():
                 day = row.get("target_date")
                 fc = self._num((row.get("predicted") or {}).get("solar_kwh"))
                 actual = self._num((row.get("actual") or {}).get("solar_kwh"))
@@ -1603,7 +1789,8 @@ class PredictionAccuracyEngine:
             self._schedule_save()
 
     def _forward_shadow_summary(self) -> dict[str, Any]:
-        valid = [r for r in self._forward_shadow_outcomes if r.get("shadow_absolute_error_kwh") is not None]
+        outcomes = self._qualified_solar_outcomes(self._forward_shadow_outcomes)
+        valid = [r for r in outcomes if r.get("shadow_absolute_error_kwh") is not None]
         n = len(valid)
         return {
             "status": "forward_testing" if n else "collecting_forward_outcomes",
@@ -1612,7 +1799,7 @@ class PredictionAccuracyEngine:
             "current_forward_mae_kwh": round(sum(r["current_absolute_error_kwh"] for r in valid) / n, 3) if n else None,
             "shadow_forward_mae_kwh": round(sum(r["shadow_absolute_error_kwh"] for r in valid) / n, 3) if n else None,
             "pending": list(self._forward_shadow_pending)[-5:],
-            "recent_outcomes": list(self._forward_shadow_outcomes)[-10:],
+            "recent_outcomes": outcomes[-10:],
             "actual_source": "canonical_completed_day_recorder_solar_energy",
             "actual_source_verified_against_inverters": False,
             "production_applied": False,
@@ -1620,6 +1807,22 @@ class PredictionAccuracyEngine:
             "solar_outcome_conflicts": self._solar_outcome_conflicts(),
             "validation": "Chronological forward holdout: multiplier frozen before target date",
         }
+
+    def _qualified_hourly_samples(self) -> list[dict[str, Any]]:
+        samples = []
+        for row in self._samples:
+            if row.get("home_measurement_source") == "measured":
+                samples.append(row)
+                continue
+            metrics = {**(row.get("metrics") or {}), "home": None}
+            scores = [score for score in metrics.values() if finite_number(score) is not None]
+            if scores:
+                samples.append({
+                    **row, "actual": {**(row.get("actual") or {}), "home": None},
+                    "metrics": metrics, "errors": {**(row.get("errors") or {}), "home": None},
+                    "accuracy_percent": round(sum(scores) / len(scores), 1),
+                })
+        return samples
 
     def refresh(self) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
@@ -1634,10 +1837,11 @@ class PredictionAccuracyEngine:
         self._capture_cloud_comparison(now)
         self.capture_hourly_forecast_tick()
 
+        samples = self._qualified_hourly_samples()
         metric_history: dict[str, list[float]] = {key: [] for key in self.METRICS}
         metric_errors: dict[str, list[float]] = {key: [] for key in self.METRICS}
         lead_history: dict[int, list[float]] = {lead: [] for lead in self.LEAD_HOURS}
-        for sample in self._samples:
+        for sample in samples:
             for key, value in (sample.get("metrics") or {}).items():
                 if isinstance(value, (int, float)):
                     metric_history.setdefault(key, []).append(float(value))
@@ -1665,7 +1869,7 @@ class PredictionAccuracyEngine:
                 "sample_count": len(values),
             } for lead, values in lead_history.items()
         }
-        sample_scores = [float(s["accuracy_percent"]) for s in self._samples if isinstance(s.get("accuracy_percent"), (int, float))]
+        sample_scores = [float(s["accuracy_percent"]) for s in samples if isinstance(s.get("accuracy_percent"), (int, float))]
         overall = round(sum(sample_scores) / len(sample_scores), 1) if sample_scores else None
         # Trust deliberately needs several *forward* matches before a high label
         # is allowed. Accuracy alone is not treated as evidence strength.
@@ -1673,10 +1877,10 @@ class PredictionAccuracyEngine:
         trust = round(overall * (0.65 + 0.35 * evidence_factor), 1) if overall is not None else None
         trust_label = "High" if trust is not None and trust >= 80 and len(sample_scores) >= 12 else "Medium" if trust is not None and trust >= 60 and len(sample_scores) >= 6 else "Low" if trust is not None else "Collecting"
 
-        latest = self._samples[-1] if self._samples else None
+        latest = samples[-1] if samples else None
         self._summary = {
-            "status": "Ready" if self._samples else "Collecting",
-            "sample_count": len(self._samples),
+            "status": "Ready" if samples else "Collecting",
+            "sample_count": len(samples),
             "overall_accuracy_percent": overall,
             "trust_percent": trust,
             "trust_label": trust_label,
@@ -1684,7 +1888,7 @@ class PredictionAccuracyEngine:
             "metric_detail": metric_detail,
             "lead_time_accuracy": lead_time_accuracy,
             "latest_comparison": latest,
-            "recent_samples": list(self._samples)[-12:],
+            "recent_samples": list(samples)[-12:],
             "pending_forecasts": len(self._pending),
             "minimum_samples_for_trend": 6,
             "minimum_samples_for_high_trust": 12,
@@ -1695,9 +1899,9 @@ class PredictionAccuracyEngine:
             "cloud_model_accuracy": self._cloud_comparison_summary(),
             "adaptive_forecast_shadow": self._adaptive_shadow_summary(),
             "adaptive_forward_validation": self._forward_shadow_summary(),
-            "daily_matched_forecast_count": len(self._daily_samples),
+            "daily_matched_forecast_count": len(self._qualified_daily_samples()),
             "daily_pending_forecast_count": len(self._daily_pending),
-            "recent_daily_forecast_outcomes": list(self._daily_samples)[-14:],
+            "recent_daily_forecast_outcomes": list(self._qualified_daily_samples())[-14:],
             "daily_measurement_note": "Daily outcomes compare stored pre-day forecasts only against canonical completed Recorder energy. Missing completed days remain pending and are never estimated.",
             "measurement_note": "Trust uses forecasts captured before their target time and scores them only after an aligned measurement matures. Missing or late pairs are discarded, never estimated.",
             "mode": "forward_matched_measurement_only",
@@ -1711,7 +1915,7 @@ class PredictionAccuracyEngine:
     def explorer_summary(self) -> dict[str, Any]:
         """Compact forecast-vs-actual evidence for Forecast Explorer."""
         daily = []
-        for row in list(self._daily_samples)[-45:]:
+        for row in list(self._qualified_daily_samples())[-45:]:
             predicted = row.get("predicted") or {}
             actual = row.get("actual") or {}
             errors = row.get("errors") or {}
@@ -1727,7 +1931,7 @@ class PredictionAccuracyEngine:
             })
 
         hourly_by_target: dict[str, dict[str, Any]] = {}
-        for row in self._samples:
+        for row in self._qualified_hourly_samples():
             target = str(row.get("forecast_time") or "")
             if not target:
                 continue
@@ -1745,8 +1949,8 @@ class PredictionAccuracyEngine:
                 "solar_actual_w": self._num(actual.get("solar")),
                 "solar_error_w": self._num(errors.get("solar")),
                 "home_forecast_w": self._num(predicted.get("home")),
-                "home_actual_w": self._num(actual.get("home")),
-                "home_error_w": self._num(errors.get("home")),
+                "home_actual_w": self._num(actual.get("home")) if row.get("home_measurement_source") == "measured" else None,
+                "home_error_w": self._num(errors.get("home")) if row.get("home_measurement_source") == "measured" else None,
             }
         # Also expose forecast-only points that were captured before their target
         # but have not matured yet. This lets Forecast Explorer build the current

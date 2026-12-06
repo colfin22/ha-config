@@ -9,6 +9,7 @@ import voluptuous as vol
 import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
 from .const import (
@@ -187,6 +188,7 @@ def _device_schema(require_all=True):
         vol.Optional("source_pump_speed_entity"): _entity_id_or_empty,
         vol.Optional("heat_carrier_pump_speed_entity"): _entity_id_or_empty,
         vol.Optional("compressor_activity_entity"): _entity_id_or_empty,
+        vol.Optional("heating_active_entity"): _entity_id_or_empty,
         vol.Optional("compressor_speed_entity"): _entity_id_or_empty,
         vol.Optional("compressor_target_speed_entity"): _entity_id_or_empty,
         vol.Optional("dhw_target_temperature_entity"): _entity_id_or_empty,
@@ -303,6 +305,7 @@ def _device_update_schema():
         vol.Optional("source_pump_speed_entity"): _entity_id_or_empty,
         vol.Optional("heat_carrier_pump_speed_entity"): _entity_id_or_empty,
         vol.Optional("compressor_activity_entity"): _entity_id_or_empty,
+        vol.Optional("heating_active_entity"): _entity_id_or_empty,
         vol.Optional("compressor_speed_entity"): _entity_id_or_empty,
         vol.Optional("compressor_target_speed_entity"): _entity_id_or_empty,
         vol.Optional("dhw_target_temperature_entity"): _entity_id_or_empty,
@@ -542,6 +545,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             source_pump_speed_entity=call.data.get("source_pump_speed_entity"),
             heat_carrier_pump_speed_entity=call.data.get("heat_carrier_pump_speed_entity"),
             compressor_activity_entity=call.data.get("compressor_activity_entity"),
+            heating_active_entity=call.data.get("heating_active_entity"),
             compressor_speed_entity=call.data.get("compressor_speed_entity"),
             compressor_target_speed_entity=call.data.get("compressor_target_speed_entity"),
             dhw_target_temperature_entity=call.data.get("dhw_target_temperature_entity"),
@@ -628,7 +632,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             "operating_mode_entity", "target_temperature_entity", "jaz_entity",
             "heat_carrier_forward_entity", "heat_carrier_return_entity",
             "source_in_temperature_entity", "source_out_temperature_entity", "source_pump_speed_entity", "heat_carrier_pump_speed_entity",
-            "compressor_activity_entity", "compressor_speed_entity", "compressor_target_speed_entity",
+            "compressor_activity_entity", "heating_active_entity", "compressor_speed_entity", "compressor_target_speed_entity",
             "dhw_target_temperature_entity",
             "control_boiler_temperature_entity", "control_element_temperature_entity",
             "control_surplus_entity", "control_lockout_entity",
@@ -730,6 +734,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             source_pump_speed_entity=merged.get("source_pump_speed_entity", existing.get("source_pump_speed_entity")),
             heat_carrier_pump_speed_entity=merged.get("heat_carrier_pump_speed_entity", existing.get("heat_carrier_pump_speed_entity")),
             compressor_activity_entity=merged.get("compressor_activity_entity", existing.get("compressor_activity_entity")),
+            heating_active_entity=merged.get("heating_active_entity", existing.get("heating_active_entity")),
             compressor_speed_entity=merged.get("compressor_speed_entity", existing.get("compressor_speed_entity")),
             compressor_target_speed_entity=merged.get("compressor_target_speed_entity", existing.get("compressor_target_speed_entity")),
             dhw_target_temperature_entity=merged.get("dhw_target_temperature_entity", existing.get("dhw_target_temperature_entity")),
@@ -1441,7 +1446,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             core.device_import_manager.last_validation = {"status": "Save Rejected", "message": "Invalid mapping was not saved.", "issues": result["issues"], "mapping_test": result}
             core.energy_mapping.refresh()
             await _refresh_aion_entities(hass)
-            return
+            raise HomeAssistantError("Mapping rejected: " + "; ".join(issue["message"] for issue in result["issues"] if issue["severity"] == "error"))
         core.registry.data.setdefault("entity_mappings", {})[call.data["field"]] = call.data["entity_id"]
         if call.data["field"] in {"grid_power", "grid_import_power", "grid_export_power"}:
             mode = call.data.get("grid_mode", "bidirectional" if call.data["field"] == "grid_power" else "separate")

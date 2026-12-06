@@ -196,6 +196,11 @@ const ICON_CHECK_CIRCLE =
 // deleting anything).
 const ICON_CANCEL =
   "M12 2C17.5 2 22 6.5 22 12S17.5 22 12 22 2 17.5 2 12 6.5 2 12 2M12 4C10.1 4 8.4 4.6 7.1 5.7L18.3 16.9C19.3 15.5 20 13.8 20 12C20 7.6 16.4 4 12 4M16.9 18.3L5.7 7.1C4.6 8.4 4 10.1 4 12C4 16.4 7.6 20 12 20C13.9 20 15.6 19.4 16.9 18.3Z";
+// mdi:information-outline, verified against Templarian/MaterialDesign-SVG's
+// own real source (not guessed), the AI safety check's own "why" button
+// next to a "Passed" timeline detail, see _openAiCheckReasonModal.
+const ICON_INFO =
+  "M11,9H13V7H11M12,20C7.59,20 4,16.41 4,12C4,7.59 7.59,4 12,4C16.41,4 20,7.59 20,12C20,16.41 16.41,20 12,20M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M11,17H13V11H11V17Z";
 
 // How long a plain, un-gated entity must stay observed installing before
 // _buildUpdatesList promotes it into the "Installing" section -- direct
@@ -249,6 +254,105 @@ const INSTALLING_FLICKER_GRACE_MS = 60000;
 // promotes them straight to a real "installing" spinner instead of just
 // holding their spot).
 const INSTALLING_SECTION_GRACE_MS = 15000;
+
+// How long _stateWithRememberedPercentage keeps showing an entity's last
+// real update_percentage once a push reports it as null again, while that
+// entity still counts as installing -- bridges only a one-off rendering
+// race (the original 2026-08-11 bug this exists for: a full rebuild
+// landing at the exact unlucky moment a push's own update_percentage was
+// momentarily missing, even though the real install hadn't actually
+// paused). Deliberately short, not "however long this install takes":
+// found live, 2026-11-24, direct user feedback -- a real update entity can
+// legitimately clear update_percentage back to null for a genuine,
+// possibly long "preparing" sub-phase (confirmed against Home Assistant's
+// own real frontend source, more-info-update.ts, which shows its own
+// indeterminate spinner the instant update_percentage is null, no memory
+// of its own at all), and showing a stale, stuck-looking ring (sometimes
+// frozen at 100%) through that whole phase instead would be actively
+// misleading, not just cosmetically late.
+const REMEMBERED_PERCENTAGE_GRACE_MS = 5000;
+
+// How long _openDetailDialog's own scroll-to-history-card MutationObserver
+// keeps re-correcting the scroll position for a first-ever open of a
+// specific historyEntry, before giving up and leaving whatever the user
+// does with it alone. Generous on purpose: the content that can still
+// land late and push the card back down (the pending section's own
+// release-notes/community-verdict fetches) is a real network round trip,
+// not a fixed, predictable delay.
+const HISTORY_SCROLL_OBSERVER_TIMEOUT_MS = 5000;
+
+// The Updates tab's own vote-nudge section (_buildUpdatesEmptyState),
+// shown whenever no actionable update row is on screen: at most this many
+// of the user's own install_log entries are actually probed via
+// verdict_for_version, stopping at the first one that's both identifiable
+// and not yet voted on -- so a long-time user with many already-voted
+// entries can't trigger an unbounded burst of websocket calls just
+// because the tab happens to be empty right now.
+const VOTE_NUDGE_SCAN_LIMIT = 10;
+
+// Module-level, not this._voteNudge* on the instance -- direct user
+// feedback, found live: navigating away to another panel and back still
+// showed the loader again. HA's own panel loader doesn't guarantee the
+// same UpdateManagerPanel instance survives that (confirmed by set hass's
+// own `first = !this._hass` branch running _initialLoad() again), so
+// instance state alone doesn't survive it either, unlike a module-level
+// value, which does for as long as this script stays loaded (the same
+// boundary this._releaseNotesCache's own "cleared only by a full page
+// reload" comment already relies on). Reset by _loadAll() only when
+// install_log's own newest entry actually changed (see that method's own
+// comment) -- not on every call, since _checkForNewUpdateEntities calls
+// _loadAll() for *any* update.* entity's signature change anywhere in the
+// house, most of which have nothing to do with which History entry
+// should be offered here.
+// undefined (not yet resolved this snapshot) vs. a real {type: ...} object
+// once known -- a single sentinel instead of a separate _voteNudgeResolved
+// boolean the two had to be kept in sync by hand (found by /simplify
+// review: the reset below used to touch only the boolean, leaving this
+// holding a stale object nothing then read without that flag).
+let _voteNudgeOutcome;
+// A second qualifying candidate, already resolved alongside the one
+// actually shown (_voteNudgeOutcome) -- see _advanceVoteNudge's own
+// docstring: promoted instantly once a vote lands on the current one,
+// instead of falling back to a fresh scan (and its own loader) right at
+// the one moment that gap is most noticeable.
+let _voteNudgePrefetched = null;
+// Every entity_id this session has already resolved an answer for --
+// shown, prefetched, or voted on -- so a later background refill
+// (_scanVoteNudgeCandidates, which checks this set directly, no explicit
+// parameter needed) never re-probes one of them. Found live, direct user
+// feedback: each refill used to only ever exclude the single
+// just-promoted entity, so every earlier already-voted entity still
+// occupied one of VOTE_NUDGE_SCAN_LIMIT's own 10 probe slots on every
+// subsequent vote, wasted re-confirming a verdict already known -- after
+// only a handful of votes, little to no real budget was left for
+// genuinely untried candidates, even with a much
+// longer History underneath them.
+let _voteNudgeSeenEntityIds = new Set();
+// Same idea as _voteNudgeSeenEntityIds above, keyed by real device
+// identity instead (manufacturer/model, via _deviceIdentityPromise) plus
+// the destination version -- direct user feedback: several identical
+// Zigbee devices (via Zigbee2MQTT or ZHA) making the exact same firmware
+// jump each get their own entity_id, so entity-level dedup alone still
+// asked about each one in turn. Deliberately not just (from_version,
+// to_version) alone: two genuinely different products (a Hue E27 bulb
+// and a Hue GU10 bulb, direct user feedback) can coincidentally share the
+// exact same version string jump, and conflating those would wrongly
+// skip a real, distinct candidate -- manufacturer/model is the same real
+// identity hacs_identity.py's own ResolvedIdentity already keys a
+// "devices"-category vote on server-side (to_version_path's own
+// manufacturer_model segment), just resolved client-side here instead of
+// waiting on a vote's own (genuinely slow, processed via a GitHub Action)
+// propagation back through community-votes.
+let _voteNudgeSeenJumps = new Set();
+// The _loadAll() comparison baseline for the reset above also has to be
+// module-level, not this._installLog -- found live: a fresh instance's
+// own this._installLog starts undefined regardless of the module-level
+// cache above already holding a real, still-valid outcome, so comparing
+// against it made every single fresh instance's first _loadAll() look
+// like "the newest entry changed" (anything real vs. undefined), quietly
+// invalidating an otherwise-correctly-surviving cache on every single
+// panel re-entry -- exactly the case this was meant to survive.
+let _lastKnownNewestInstall;
 
 // The one place "problematic -> alert icon, else thumb-up" gets decided --
 // found by code review, 2026-07-27: this exact ternary (or its count>0
@@ -346,6 +450,7 @@ function knownSettingsFields() {
   const names = [
     "enabled",
     "announce_hours",
+    "ai_safety_check_entity_id",
     "excluded_entities",
     "whitelisted_entities",
     "hide_postponed",
@@ -389,6 +494,54 @@ function _normalizeTrustedVoterUsername(raw) {
   if (!trimmed) return trimmed;
   const stripped = trimmed.replace(/^https?:\/\//i, "").replace(/^(?:www\.)?github\.com\//i, "").replace(/^\//, "").replace(/^@/, "");
   return stripped.split("/")[0] || trimmed;
+}
+
+// Ported from home-assistant/frontend's own real copyToClipboard
+// (src/common/util/copy-clipboard.ts, confirmed against stable tag
+// 20261125.1, not guessed): navigator.clipboard itself is only ever
+// available in a secure context, which plain HTTP Home Assistant (the
+// common case on a local network, no reverse-proxy TLS) isn't, confirmed
+// live, 2026-11-28, "Couldn't copy settings to clipboard" on exactly such
+// an instance. The same hidden-textarea + execCommand("copy") fallback
+// HA's own frontend already relies on for this. Appended to document.body
+// (not this component's own shadowRoot, tried first, confirmed live,
+// 2026-11-28: a success toast shown with nothing actually landing on the
+// clipboard, execCommand's own return value silently coming back false),
+// unlike that file's own rootEl/deepActiveElement handling, which exists
+// specifically for a dialog that traps focus inside a shadow root. This
+// is a plain button on the main panel page, nothing trapping focus here
+// to begin with, so the classic, document-level behavior execCommand was
+// always actually built for is the more reliable choice, not a reason to
+// reach for that same shadow-root exception.
+async function _copyTextToClipboard(text) {
+  if (navigator.clipboard) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch (err) {
+      // Logged (not the only diagnostic, see _copySettingsToClipboard's
+      // own catch too), then falls through to the textarea fallback
+      // below: whether the Clipboard API even existed is one thing,
+      // whether it rejected and why is a separate, worth-seeing fact,
+      // especially for telling a missing secure context apart from a
+      // genuine permission denial.
+      console.error("Update Manager: navigator.clipboard.writeText failed, trying the execCommand fallback", err);
+    }
+  }
+  const el = document.createElement("textarea");
+  el.value = text;
+  el.setAttribute("readonly", "");
+  el.style.position = "fixed";
+  el.style.top = "0";
+  el.style.left = "0";
+  el.style.opacity = "0";
+  document.body.appendChild(el);
+  el.select();
+  // execCommand's own return value, not assumed true, same reasoning as
+  // this function's own comment above.
+  const copied = document.execCommand("copy");
+  document.body.removeChild(el);
+  if (!copied) throw new Error("execCommand('copy') returned false");
 }
 
 function pickKnownSettings(data) {
@@ -488,15 +641,21 @@ function compareUpdates(a, b, settings) {
 // and _openDetailDialog's own heldBackByCommunity, so the two can't drift
 // apart the way they already once did (the Updates-tab list row's own "will
 // auto-install at X" pill disagreeing with that same entity's dialog).
-function communityBlocksAutoInstall(u) {
-  // Mirrors effective_auto_install_state's own order: the whitelist
-  // override (added 2026-10-10, answers issue #10) outranks a trusted
-  // vote, same as it does server-side -- checked first, not just folded
-  // into autoInstallEnabledFor below, since this function is also used
-  // standalone by _openDetailDialog's own heldBackByCommunity.
-  if (u.auto_install_whitelisted) return false;
-  if (u.trusted_vote === "healthy") return false;
-  return ((u.community_verdict && u.community_verdict.problematic_count) || 0) > 0;
+// Mirrors announcer.py's own community_blocks_auto_install exactly (same
+// whitelist > trusted-healthy > problematic-count precedence), most
+// callers read coordinator.py's own held_back_by_community field
+// directly instead of calling this at all now (found by code review,
+// 2026-07-29, duplicating that same precedence a second time client-side,
+// see that Python function's own docstring for the two real bugs it
+// already produced). Still needed here, parameterized rather than
+// reading a plain `u`, for _openDetailDialog's own optimistic
+// heldBackByCommunity right after a vote, before that backend field has
+// had a chance to catch up. The override it reflects only ever exists
+// client-side.
+function communityBlocksAutoInstall(trustedVote, problematicCount, whitelisted) {
+  if (whitelisted) return false;
+  if (trustedVote === "healthy") return false;
+  return (problematicCount || 0) > 0;
 }
 
 // Will this update ever auto-install itself, as currently configured?
@@ -511,11 +670,12 @@ function autoInstallEnabledFor(u, settings) {
   // showing a "will update automatically" projection while paused would be
   // actively misleading, since nothing will actually happen.
   if (!settings || settings.enabled === false || !u.installable || u.auto_install_excluded || u.native_auto_update) return false;
-  // Whitelisted bypasses the size toggle entirely too, same as server-side
-  // -- checked before communityBlocksAutoInstall below, though that
-  // function itself already also special-cases this same field.
+  // Whitelisted bypasses the size toggle entirely too, same as server-side.
   if (u.auto_install_whitelisted) return true;
-  if (communityBlocksAutoInstall(u)) return false;
+  // No override in play here (unlike _openDetailDialog's own
+  // heldBackByCommunity below), so the backend's own already-computed
+  // field, not a recomputation of it.
+  if (u.held_back_by_community) return false;
   return !!settings[`${u.version_size}_auto_install`];
 }
 
@@ -761,10 +921,20 @@ function optimisticVoteCounts(counts, oldVerdict, newVerdict) {
 function communityDetailPlan(tr, counts, myVerdict, myReason, trustedVote, trustedVotersMatched, problematicReasons) {
   const reasons = problematicReasons || [];
   const trustedUsernames = trustedVotersMatched || [];
+  // Trusted voters first, everyone else after. Direct user feedback,
+  // 2026-11-29: between your own reason (always first, handled by each
+  // caller separately) and the rest, a configured trusted voter's own
+  // reason belongs right after yours, not buried by whoever happened to
+  // vote most recently. Array.prototype.sort is stable (guaranteed since
+  // ES2019), so within each of those two groups the server's own most
+  // recent first order (see problematic_reasons_from_payload) still holds.
+  const mappedReasons = reasons
+    .map((reason) => ({ reason, trusted: trustedUsernames.includes(reason.username) }))
+    .sort((a, b) => Number(b.trusted) - Number(a.trusted));
   return {
     lines: communityVerdictLines(tr, counts.healthy_count, counts.problematic_count, myVerdict, trustedVote, trustedVotersMatched),
     myReason: myReason || null,
-    reasons: reasons.map((reason) => ({ reason, trusted: trustedUsernames.includes(reason.username) })),
+    reasons: mappedReasons,
     hiddenCount: hiddenProblematicReasonsCount(counts.problematic_count, myVerdict, reasons),
   };
 }
@@ -788,60 +958,93 @@ function buildVerdictLineRow(iconPath, text, title) {
   return row;
 }
 
-// One problematic vote's own reported reason (category/notes/link) as a
-// single grouped block -- shared by both the generic "Reported reasons"
-// list and your own reason attached right under your own vote line (see
-// _buildCommunitySection), found by review, 2026-07-29 while auditing the
-// whole Community section for overlap/redundancy: this used to be built
-// twice with near-identical code. `trusted` marks a reason from a
-// configured trusted voter (cross-checked against trusted_voters_matched,
-// already available client-side, no extra fetch) so it reads as clearly
-// the same vote the separate "Trusted vote: @name..." line above is
-// about, instead of an unattributed, seemingly unrelated entry in the list.
-function buildReasonItem(tr, reason, { trusted } = {}) {
+// The one combined "Category: notes" line every reason display shows,
+// trusted-prefixed the same way as the standalone "Trusted vote: @name..."
+// line above it. Shared by buildReasonItem's own icon row below and
+// buildReasonList's own plain <li> text further down. Found by review,
+// 2026-11-29: computing this twice would be exactly the kind of near
+// identical duplication this file already avoided for buildReasonItem
+// itself. `trusted` marks a reason from a configured trusted voter
+// (cross-checked against trusted_voters_matched, already available
+// client-side, no extra fetch).
+function reasonLineText(tr, reason, trusted) {
   const baseLabel = (reason.reason_category && tr[_VOTE_REASON_LABEL_KEYS[reason.reason_category]]) || tr.vote_reason_other;
   const categoryLabel = trusted ? `${tr.community_trusted_voter_label}: ${baseLabel}` : baseLabel;
+  return reason.notes ? `${categoryLabel}: ${reason.notes}` : categoryLabel;
+}
+
+// reason.link's own optional line, appended to container. Shared by
+// buildReasonItem and buildReasonList below, same reasoning as
+// reasonLineText above.
+function appendReasonLink(container, reason) {
+  if (!reason.link) return;
+  const linkRow = document.createElement("p");
+  linkRow.className = "hint";
+  // reason.link is whatever the "Issue or changelog link" field on a
+  // community-votes vote issue contained, copied verbatim by that repo's
+  // own process-vote.yml, so anyone who can open an issue there controls
+  // this value, same as update_manager/vote's own `link` field anyone
+  // with admin access to this instance controls. A bare `link.href =
+  // reason.link` rendered it as a real, clickable anchor regardless of
+  // scheme, including javascript:, confirmed real, 2026-10-18, hacs/
+  // default PR review (frenck). Only ever rendered as a link when it
+  // actually parses as http(s); shown as plain, inert text otherwise, so
+  // the value is still visible without being clickable.
+  let isWebUrl = false;
+  try {
+    isWebUrl = ["http:", "https:"].includes(new URL(reason.link).protocol);
+  } catch {
+    isWebUrl = false;
+  }
+  if (isWebUrl) {
+    const link = document.createElement("a");
+    link.href = reason.link;
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    link.textContent = reason.link;
+    linkRow.appendChild(link);
+  } else {
+    linkRow.textContent = reason.link;
+  }
+  container.appendChild(linkRow);
+}
+
+// One problematic vote's own reported reason (category/notes/link) as a
+// single grouped block with its own alert icon. Shared by both the
+// History tab's own "Reported reasons" list and the standalone "thanks for
+// voting" echo of your own just-submitted reason (_buildVoteControls' own
+// showConfirmed/_buildProblematicForm), found by review, 2026-07-29 while
+// auditing the whole Community section for overlap/redundancy: this used
+// to be built twice with near-identical code. Not used by the timeline's
+// own list of several reasons anymore (see buildReasonList below), direct
+// user feedback, 2026-11-29: repeating the same alert icon on every one of
+// several stacked lines read as odd, a real <ul> already has its own
+// bullet marker for that.
+function buildReasonItem(tr, reason, { trusted } = {}) {
   const item = document.createElement("div");
   item.className = "community-reason-item";
-  item.appendChild(buildVerdictLineRow(ICON_ALERT, categoryLabel));
-  if (reason.notes) {
-    const notes = document.createElement("p");
-    notes.className = "hint";
-    notes.textContent = reason.notes;
-    item.appendChild(notes);
-  }
-  if (reason.link) {
-    const linkRow = document.createElement("p");
-    linkRow.className = "hint";
-    // reason.link is whatever the "Issue or changelog link" field on a
-    // community-votes vote issue contained, copied verbatim by that repo's
-    // own process-vote.yml -- anyone who can open an issue there controls
-    // this value, same as update_manager/vote's own `link` field anyone
-    // with admin access to this instance controls. A bare `link.href =
-    // reason.link` rendered it as a real, clickable anchor regardless of
-    // scheme, including javascript: -- confirmed real, 2026-10-18, hacs/
-    // default PR review (frenck). Only ever rendered as a link when it
-    // actually parses as http(s); shown as plain, inert text otherwise, so
-    // the value is still visible without being clickable.
-    let isWebUrl = false;
-    try {
-      isWebUrl = ["http:", "https:"].includes(new URL(reason.link).protocol);
-    } catch {
-      isWebUrl = false;
-    }
-    if (isWebUrl) {
-      const link = document.createElement("a");
-      link.href = reason.link;
-      link.target = "_blank";
-      link.rel = "noreferrer";
-      link.textContent = reason.link;
-      linkRow.appendChild(link);
-    } else {
-      linkRow.textContent = reason.link;
-    }
-    item.appendChild(linkRow);
-  }
+  item.appendChild(buildVerdictLineRow(ICON_ALERT, reasonLineText(tr, reason, trusted)));
+  appendReasonLink(item, reason);
   return item;
+}
+
+// A real <ul> of plain "Category: notes" bullets, one <li> per reason, no
+// icon on any of them. The timeline's own equivalent of buildReasonItem
+// above, built for exactly the case that one doesn't fit: several reasons
+// (yours, then everyone else's, see communityDetailPlan's own ordering)
+// listed together under one colon-ended sentence (addCommunityDetail's
+// own hasReasonList). items: [{ reason, trusted }], already in display
+// order.
+function buildReasonList(tr, items) {
+  const list = document.createElement("ul");
+  list.className = "community-reason-list";
+  for (const { reason, trusted } of items) {
+    const li = document.createElement("li");
+    li.textContent = reasonLineText(tr, reason, trusted);
+    appendReasonLink(li, reason);
+    list.appendChild(li);
+  }
+  return list;
 }
 
 // A second, independent pill (see _buildListRow's own verdictBadgeInfo
@@ -907,6 +1110,50 @@ function buildKeyValueRows(pairs) {
 // among the plain details instead of under its own "Release notes"
 // heading. null when there's no
 // releaseUrl at all -- callers skip inserting it entirely in that case.
+// "16784654 → 16786436" on its own, or "16784654 (1.93.7) → 16786436 (1.164.2)"
+// once a real, human-readable firmware version is known for either side
+// (crowd-sourced, see firmware_version_registry.py) -- same conditional-
+// parenthetical idiom already used for the "(skipped)" suffix elsewhere in
+// this file, not a new one. The size badge next to this (_buildTimeline's
+// own addDetail calls) deliberately uses square brackets instead, direct
+// user feedback, 2026-11-25: two different round-parenthetical facts
+// stacked right next to each other read as ambiguous. Falsy fromReal/toReal
+// (missing, undefined, or null alike) degrades gracefully to the plain
+// "from → to" text, never shows "undefined".
+function formatVersionJump(from, to, fromReal, toReal) {
+  // Attached per side, not joined into one shared "(from → to)" suffix at
+  // the end -- direct user feedback, 2026-11-24: the joined form read as
+  // "16784654 → 16786436 (1.122.2 → ?)" even when only the *from* side's
+  // real version was actually known, misleadingly implying the "?" was a
+  // specific missing fact about the *to* side rather than just "not known
+  // yet". Each side now only ever shows its own real version, right next
+  // to itself, and never shows a bare "?" placeholder at all.
+  const fromText = fromReal ? `${from} (${fromReal})` : from;
+  const toText = toReal ? `${to} (${toReal})` : to;
+  return `${fromText} → ${toText}`;
+}
+
+// Mirrors semver.py's own is_prerelease_version, keep both in sync by hand
+// whenever either changes, same "mirrored, not shared" reasoning
+// _trimChangelogToVersion's own comment gives for its own Python mirror.
+// Used to gate the pending update's own download-count display below:
+// Marketplace's download count is the repository's all-time total, close
+// enough to honest for an ordinary release but obviously wrong right next
+// to a pre-release that was, by definition, just published and has
+// nowhere near that many of its own downloads yet.
+const _PRERELEASE_KEYWORDS = new Set(["alpha", "beta", "rc", "dev", "pre", "preview", "nightly", "test"]);
+function _isPrereleaseVersion(version) {
+  if (version == null) return false;
+  const stripped = String(version).replace(/^[vV](?=\d)/, "");
+  const dashIndex = stripped.indexOf("-");
+  if (dashIndex === -1) return false;
+  const suffix = stripped.slice(dashIndex + 1);
+  if (!suffix) return false;
+  const identifier = suffix.split("+")[0].split(".")[0].toLowerCase();
+  const match = /^[a-z]+/.exec(identifier);
+  return !!match && _PRERELEASE_KEYWORDS.has(match[0]);
+}
+
 function buildReleaseUrlLinkRow(tr, releaseUrl) {
   if (!releaseUrl) return null;
   const row = document.createElement("div");
@@ -959,19 +1206,63 @@ function buildReleaseUrlLinkRow(tr, releaseUrl) {
 // notes" heading into "Release notes vX.X.X (⬇ N)": toVersion spelled out
 // plus a real mdi:download icon (ICON_DOWNLOAD) and the count. A
 // null/undefined downloads value just keeps the plain heading, version
-// number included either way once toVersion is known.
+// number included either way once toVersion is known. Callers only ever
+// pass a real value once they've also checked !_isPrereleaseVersion
+// themselves (see that function's own comment); this function doesn't
+// re-check toVersion itself, it just trusts whatever it's handed.
 //
 // skipLeadingHr defaults to false, drawing this section's own leading
 // <hr> as always. The one caller that passes it true (the pending-update
 // dialog's own appendReleaseNotesSection) only does so because the
 // timeline's own box directly above already supplies that same boundary.
-//
-// _applyReleaseNotesDownloads is shared by insertReleaseNotesSection's own
-// initial build below and by _openDetailDialog's marketplace-info resolve
-// callback, which calls this a second time once a still-resolving
-// downloads count comes in. A download count of exactly 0 is left out
-// (not worth the clutter for a brand-new/unpopular repo); calling this
-// twice for the same heading is harmless (querySelector guard below).
+function insertReleaseNotesSection(container, before, tr, notes, releaseUrl, fromVersion, toVersion, linkUrl, downloads, skipLeadingHr) {
+  if (!skipLeadingHr) container.insertBefore(document.createElement("hr"), before);
+  const heading = document.createElement("h3");
+  heading.className = "release-notes-heading";
+  const headingText = document.createElement("span");
+  // Shown exactly as given, no "v" added or stripped. Found live,
+  // 2026-11-09: a leading "v" assumed every version was a GitHub-tag-style
+  // semver (prepending one unconditionally after stripping an existing
+  // one, to avoid "vv0.8.0"), but Spook's own blueprint-update entities
+  // use a bare content-fingerprint version instead (e.g. "08b93043"),
+  // which that same unconditional prefix turned into the nonsensical
+  // "v08b93043".
+  const versionText = toVersion != null ? String(toVersion) : toVersion;
+  // Computed once here, reused for both the heading text below and the
+  // markdown body further down, found by review, 2026-11-28: this used
+  // to call _trimChangelogToVersion a second time just for the body,
+  // pure but wasteful, and the heading had no way to know whether the
+  // result it was about to show actually spanned more than one version.
+  const trimmedNotes = notes ? _trimChangelogToVersion(notes, fromVersion, toVersion) : notes;
+  // fromVersion required here, not just toVersion: without a known
+  // fromVersion, _trimChangelogToVersion's own "show everything from
+  // toVersion's heading to the end of the file" fallback kicks in (see
+  // its own comment), which can span the repo's *entire* history and
+  // would make nearly every such case misreport as a multi-version jump.
+  const spansMultipleVersions = !!(fromVersion && trimmedNotes && _splitIntoHeadingSections(trimmedNotes).length > 1);
+  headingText.textContent = !versionText
+    ? tr.dialog_release_notes_heading
+    : spansMultipleVersions
+      ? tr.dialog_release_notes_heading_jump(formatVersionJump(fromVersion, toVersion, null, null))
+      : tr.dialog_release_notes_heading_version(versionText);
+  heading.appendChild(headingText);
+  _applyReleaseNotesDownloads(heading, downloads);
+  container.insertBefore(heading, before);
+  if (notes) {
+    const markdown = document.createElement("ha-markdown");
+    markdown.content = _decorateReleaseNotes(trimmedNotes, releaseUrl, fromVersion);
+    container.insertBefore(markdown, before);
+  }
+  const linkRow = buildReleaseUrlLinkRow(tr, linkUrl || releaseUrl);
+  if (linkRow) container.insertBefore(linkRow, before);
+  return heading;
+}
+
+// A download count of exactly 0 is left out (not worth the clutter for a
+// brand-new/unpopular repo); calling this twice for the same heading
+// (insertReleaseNotesSection's own initial build, then again once a
+// still-resolving downloads count comes in, see _openDetailDialog's own
+// marketplaceInfo comment) is harmless (querySelector guard below).
 function _applyReleaseNotesDownloads(heading, downloads) {
   if (!downloads || heading.querySelector(".release-notes-downloads")) return;
   // One single span, not loose text/icon siblings directly on `heading`
@@ -987,35 +1278,6 @@ function _applyReleaseNotesDownloads(heading, downloads) {
   downloadCount.appendChild(dlIcon);
   downloadCount.append(`${downloads})`);
   heading.appendChild(downloadCount);
-}
-
-// Returns the heading element it built, so a caller whose own downloads
-// figure was still resolving at the time (see _openDetailDialog's own
-// marketplaceInfo comment) can hand it to _applyReleaseNotesDownloads a
-// second time, later, without this whole section being torn down and
-// rebuilt just for that.
-function insertReleaseNotesSection(container, before, tr, notes, releaseUrl, fromVersion, toVersion, linkUrl, downloads, skipLeadingHr) {
-  if (!skipLeadingHr) container.insertBefore(document.createElement("hr"), before);
-  const heading = document.createElement("h3");
-  heading.className = "release-notes-heading";
-  const headingText = document.createElement("span");
-  // toVersion often already carries its own leading "v" (e.g. a GitHub
-  // release tagged "v0.8.0"). dialog_release_notes_heading_version adds one
-  // unconditionally, so a version that already has one must be stripped
-  // first, or the heading reads "Release notes vv0.8.0".
-  const versionText = toVersion != null ? String(toVersion).replace(/^v/i, "") : toVersion;
-  headingText.textContent = versionText ? tr.dialog_release_notes_heading_version(versionText) : tr.dialog_release_notes_heading;
-  heading.appendChild(headingText);
-  _applyReleaseNotesDownloads(heading, downloads);
-  container.insertBefore(heading, before);
-  if (notes) {
-    const markdown = document.createElement("ha-markdown");
-    markdown.content = _decorateReleaseNotes(_trimChangelogToVersion(notes, fromVersion, toVersion), releaseUrl);
-    container.insertBefore(markdown, before);
-  }
-  const linkRow = buildReleaseUrlLinkRow(tr, linkUrl || releaseUrl);
-  if (linkRow) container.insertBefore(linkRow, before);
-  return heading;
 }
 
 // A small, centered loading spinner shown right where release notes will
@@ -1038,10 +1300,11 @@ function buildReleaseNotesLoader() {
   return wrap;
 }
 
-// The Updates tab's own empty state (matches ha-config-section-updates.ts's
-// real source exactly: an outlined ha-card containing a .no-updates div)
-// and the History tab's own empty state both build this same shape -- found
-// by review: independently hand-rolled twice rather than shared once.
+// Matches ha-config-section-updates.ts's real source exactly: an outlined
+// ha-card containing a plain .no-updates div. Now only the History tab's
+// own empty state (_buildHistoryList) -- the Updates tab's own two empty
+// states moved to the celebratory/vote-nudge treatment instead, see
+// _buildUpdatesEmptyState.
 function buildEmptyStateCard(text) {
   const card = document.createElement("ha-card");
   card.outlined = true;
@@ -1240,6 +1503,11 @@ function useAmPm(hass) {
 // title out. Left off (the default) for the dialog's own status sentence
 // and the History detail rows, both of which have the room and genuinely
 // benefit from the explicit word.
+// Midnight of d's own calendar day, as a plain timestamp -- shared by
+// absoluteWhen's own day-diff below and daysSince further down (found by
+// /simplify review: each had declared its own identical local copy).
+const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+
 function absoluteWhen(tr, iso, hass, compact) {
   if (!iso) return tr.dash;
   const date = new Date(iso);
@@ -1262,7 +1530,6 @@ function absoluteWhen(tr, iso, hass, compact) {
   const time = isMidnight
     ? null
     : date.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit", hour12: useAmPm(hass) });
-  const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const now = new Date();
   const dayDiff = Math.round((startOfDay(date) - startOfDay(now)) / 86400000);
   if (dayDiff === 0) {
@@ -1311,9 +1578,22 @@ function absoluteWhen(tr, iso, hass, compact) {
 // them, in that fixed order, so an instance with only a handful of old
 // entries doesn't show four empty "This week"/"This month" headings above
 // its one real "Earlier" section.
+// Calendar-day difference between `installedAt` and today -- shared by
+// historySections' own Today/Yesterday/This week/This month/Earlier
+// bucketing below and the vote-nudge's own 30-day relevance cutoff (see
+// _scanVoteNudgeCandidates): the same "This month" boundary that groups a
+// History entry visually also doubles as the cutoff for whether asking
+// someone to rate it still makes sense at all. NaN (unparseable/missing
+// installed_at) and a future timestamp (clock skew between this browser
+// and whatever wrote the entry) both read as 0 ("just now") -- there's no
+// sensible "how long ago" for something that doesn't parse as being in
+// the past at all.
+function daysSince(installedAt) {
+  const date = new Date(installedAt);
+  return Number.isNaN(date.getTime()) ? 0 : Math.round((startOfDay(new Date()) - startOfDay(date)) / 86400000);
+}
+
 function historySections(tr, entries) {
-  const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const today = startOfDay(new Date());
   // `key` (language-independent, unlike `label`) lets a caller single out
   // "today" specifically: see _buildHistoryList, which only shows a
   // relative time in each entry's own subtitle for that one section; every
@@ -1327,13 +1607,7 @@ function historySections(tr, entries) {
     { key: "earlier", label: tr.history_section_earlier, items: [] },
   ];
   for (const entry of entries) {
-    const date = new Date(entry.installed_at);
-    // NaN (unparseable/missing installed_at) and a future timestamp (clock
-    // skew between this browser and whatever wrote the entry) both fall
-    // through to dayDiff <= 0, the same bucket a genuinely "just now" entry
-    // lands in: there's no sensible "earlier" section for something that
-    // fails to parse as being in the past at all.
-    const dayDiff = Number.isNaN(date.getTime()) ? 0 : Math.round((today - startOfDay(date)) / 86400000);
+    const dayDiff = daysSince(entry.installed_at);
     if (dayDiff <= 0) buckets[0].items.push(entry);
     else if (dayDiff === 1) buckets[1].items.push(entry);
     else if (dayDiff < 7) buckets[2].items.push(entry);
@@ -1446,23 +1720,47 @@ function _fallbackBrandIconUrl(owner, repo, dark) {
 // built once, right when _openDetailDialog itself runs, so nothing else
 // ever re-paints to use a result that only lands after that one render).
 const _brandLogoCache = new Map();
+// Every render waiting on the same still-in-flight key, not just the one
+// that happened to ask first -- found live, 2026-12-04: a *different*
+// async check elsewhere in this same dialog (e.g. device-identity)
+// resolving first and rebuilding it started a brand-new render that asked
+// this same question again while the original fetch was still pending.
+// The single-callback version only ever kept the *first* asker's
+// onResolved, silently dropping this second render's own -- and once the
+// fetch did resolve, the first render's own callback found itself stale
+// (isDialogStale(), a later render had since taken over) and skipped its
+// rebuild too, so nothing ever told the still-showing dialog the logo was
+// ready. Only a manual close+reopen (reading the by-then-resolved cache
+// fresh) ever showed it. Same pending-list treatment _makeCachedResolver
+// already uses elsewhere in this file, inlined here rather than switching
+// to that helper outright: unlike its own fetch contract, a network error
+// here deliberately stays cached as "no logo" for this page's lifetime,
+// never retried (see this function's own top comment).
+const _brandLogoPending = new Map();
 function _fallbackBrandLogoUrl(owner, repo, dark, onResolved) {
   const file = dark ? "dark_logo.png" : "logo.png";
   const key = `${owner}/${repo}/${file}`;
   const cached = _brandLogoCache.get(key);
   if (cached) return cached;
-  if (!_brandLogoCache.has(key)) {
-    _brandLogoCache.set(key, false);
-    const url = `https://raw.githubusercontent.com/${owner}/${repo}/HEAD/brand/${file}`;
-    fetch(url, { method: "HEAD" })
-      .then((response) => {
-        if (response.ok) {
-          _brandLogoCache.set(key, url);
-          if (onResolved) onResolved(url);
-        }
-      })
-      .catch(() => {});
+  if (_brandLogoCache.has(key)) {
+    if (onResolved && _brandLogoPending.has(key)) _brandLogoPending.get(key).push(onResolved);
+    return null;
   }
+  _brandLogoCache.set(key, false);
+  _brandLogoPending.set(key, onResolved ? [onResolved] : []);
+  const url = `https://raw.githubusercontent.com/${owner}/${repo}/HEAD/brand/${file}`;
+  fetch(url, { method: "HEAD" })
+    .then((response) => {
+      const waiting = _brandLogoPending.get(key) || [];
+      _brandLogoPending.delete(key);
+      if (response.ok) {
+        _brandLogoCache.set(key, url);
+        waiting.forEach((cb) => cb(url));
+      }
+    })
+    .catch(() => {
+      _brandLogoPending.delete(key);
+    });
   return null;
 }
 
@@ -1514,24 +1812,36 @@ function _fetchBrandsToken(hass) {
   return _brandsTokenPromise;
 }
 const _brandApiLogoCache = new Map();
+// Same lost-callback risk, and same pending-list fix, as
+// _fallbackBrandLogoUrl's own _brandLogoPending above -- see that
+// comment for the real, confirmed-live scenario (a *different* async
+// check elsewhere in the same dialog rebuilding it mid-fetch).
+const _brandApiLogoPending = new Map();
 function _resolveBrandApiLogo(hass, iconUrl, onResolved) {
   const url = iconUrl.replace("icon.png", "logo.png");
   const cached = _brandApiLogoCache.get(url);
   if (cached) return cached;
-  if (!_brandApiLogoCache.has(url)) {
-    _brandApiLogoCache.set(url, false);
-    _fetchBrandsToken(hass).then((token) => {
-      const img = new Image();
-      img.onload = () => {
-        if (img.naturalWidth / img.naturalHeight > 1.3) {
-          _brandApiLogoCache.set(url, url);
-          if (onResolved) onResolved(url);
-        }
-      };
-      img.onerror = () => {};
-      img.src = token ? `${url}?token=${token}` : url;
-    });
+  if (_brandApiLogoCache.has(url)) {
+    if (onResolved && _brandApiLogoPending.has(url)) _brandApiLogoPending.get(url).push(onResolved);
+    return null;
   }
+  _brandApiLogoCache.set(url, false);
+  _brandApiLogoPending.set(url, onResolved ? [onResolved] : []);
+  _fetchBrandsToken(hass).then((token) => {
+    const img = new Image();
+    img.onload = () => {
+      const waiting = _brandApiLogoPending.get(url) || [];
+      _brandApiLogoPending.delete(url);
+      if (img.naturalWidth / img.naturalHeight > 1.3) {
+        _brandApiLogoCache.set(url, url);
+        waiting.forEach((cb) => cb(url));
+      }
+    };
+    img.onerror = () => {
+      _brandApiLogoPending.delete(url);
+    };
+    img.src = token ? `${url}?token=${token}` : url;
+  });
   return null;
 }
 
@@ -1553,22 +1863,33 @@ function _resolveBrandApiLogo(hass, iconUrl, onResolved) {
 // after already being burned exactly once this same session on that
 // same assumption would be reckless.
 const _addonLogoCache = new Map();
+// Same lost-callback risk, and same pending-list fix, as
+// _fallbackBrandLogoUrl's own _brandLogoPending above -- see that
+// comment for the real, confirmed-live scenario.
+const _addonLogoPending = new Map();
 function _resolveAddonLogo(iconUrl, onResolved) {
   const url = iconUrl.replace(/\/icon$/, "/logo");
   const cached = _addonLogoCache.get(url);
   if (cached) return cached;
-  if (!_addonLogoCache.has(url)) {
-    _addonLogoCache.set(url, false);
-    const img = new Image();
-    img.onload = () => {
-      if (img.naturalWidth / img.naturalHeight > 1.3) {
-        _addonLogoCache.set(url, url);
-        if (onResolved) onResolved(url);
-      }
-    };
-    img.onerror = () => {};
-    img.src = url;
+  if (_addonLogoCache.has(url)) {
+    if (onResolved && _addonLogoPending.has(url)) _addonLogoPending.get(url).push(onResolved);
+    return null;
   }
+  _addonLogoCache.set(url, false);
+  _addonLogoPending.set(url, onResolved ? [onResolved] : []);
+  const img = new Image();
+  img.onload = () => {
+    const waiting = _addonLogoPending.get(url) || [];
+    _addonLogoPending.delete(url);
+    if (img.naturalWidth / img.naturalHeight > 1.3) {
+      _addonLogoCache.set(url, url);
+      waiting.forEach((cb) => cb(url));
+    }
+  };
+  img.onerror = () => {
+    _addonLogoPending.delete(url);
+  };
+  img.src = url;
   return null;
 }
 
@@ -1608,16 +1929,56 @@ function _justFailed(hass, entityId) {
 // only "for backward compatibility", per that same post). Every one of
 // this project's own update entities is its own device's one real entity
 // (has_entity_name, no entity name of its own beyond "Update"), so the
-// device's own name alone is already exactly the right displayed name, no
-// suffix-stripping regex needed to approximate it anymore. undefined
-// whenever this entity has no device at all (hass.entities/hass.devices
-// are always real HA frontend objects, never guessed): callers fall back
-// to the older friendly_name-based guess for that case.
+// device's own name alone is exactly the right displayed name there --
+// but that's not true of every integration's own update entities. Direct
+// user feedback, found live: a device exposing several distinct update
+// entities (Pi-hole's own Supervisor add-on, for one -- Core/FTL/Web each
+// their own update.* entity, one shared device) all collapsed to the
+// exact same bare device name, discarding the one thing that actually
+// told them apart. Falls back to the entity's own real name instead
+// (trailing "Update"/"Update available" stripped, the same words this
+// project's own single-entity devices already carry and don't need
+// repeated) whenever more than one update entity shares this device --
+// and, if that strip would leave nothing left at all, to the raw name
+// unstripped rather than an empty string. undefined whenever this entity
+// has no device at all (hass.entities/hass.devices are always real HA
+// frontend objects, never guessed): callers fall back to the older
+// friendly_name-based guess for that case.
+// Memoized per hass.entities object reference (a new one every time HA's
+// own entity registry actually changes, the same reference otherwise --
+// standard HA frontend convention), not recomputed on every _deviceName
+// call: that used to do a fresh Object.keys(hass.entities).filter(...) scan
+// over *every* entity in the whole instance on every single call, and
+// _deviceName itself is reached once per update entity across many
+// per-row render paths -- an O(total_entities x update_entities) cost on a
+// full Updates-tab render on a large instance. Found by /simplify.
+let _siblingUpdateCountCache = null;
+
+function _siblingUpdateCountMap(hassEntities) {
+  if (_siblingUpdateCountCache && _siblingUpdateCountCache.entities === hassEntities) {
+    return _siblingUpdateCountCache.counts;
+  }
+  const counts = new Map();
+  for (const id of Object.keys(hassEntities)) {
+    if (!id.startsWith("update.")) continue;
+    const deviceId = hassEntities[id].device_id;
+    if (!deviceId) continue;
+    counts.set(deviceId, (counts.get(deviceId) || 0) + 1);
+  }
+  _siblingUpdateCountCache = { entities: hassEntities, counts };
+  return counts;
+}
+
 function _deviceName(hass, entityId) {
   const deviceId = hass && hass.entities && hass.entities[entityId] && hass.entities[entityId].device_id;
   const device = deviceId && hass.devices && hass.devices[deviceId];
   const name = device && (device.name_by_user || device.name);
-  return typeof name === "string" ? name.trim() || undefined : undefined;
+  if (typeof name !== "string" || !name.trim()) return undefined;
+  const siblingUpdateCount = _siblingUpdateCountMap(hass.entities).get(deviceId) || 0;
+  if (siblingUpdateCount <= 1) return name.trim();
+  const rawName = hass.states && hass.states[entityId] && hass.states[entityId].attributes.friendly_name;
+  const stripped = typeof rawName === "string" ? rawName.replace(/\s+update(\s+available)?$/i, "").trim() : "";
+  return stripped || name.trim();
 }
 
 function entityState(hass, entityId) {
@@ -1817,6 +2178,26 @@ function installingIndicatorNode(state, tr) {
 function friendlyEntityName(hass, entityId) {
   const state = entityState(hass, entityId);
   return (state && state.attributes && state.attributes.friendly_name) || entityId;
+}
+
+// Whether entityId is specifically Home Assistant's own Backup Manager
+// state sensor -- rollout_manager.py's own _backup_in_progress_entity can
+// return this as the tier-blocking entity_id, for *any* request, whenever
+// a backup is genuinely in progress (see that function's own docstring).
+// Checked here so a "waiting for X" badge can say the plain, real reason
+// (waiting_for_backup_text below) instead of waiting_for_entity's own
+// generic "Waiting for Backup Manager state to finish" phrasing, which
+// would read as technical and unclear about what's actually happening.
+// hass.entities[id].platform (confirmed against home-assistant/frontend's
+// own real source, EntityRegistryDisplayEntry) is this entity's owning
+// integration -- "backup" for several sensors that integration sets up
+// (state, next/last scheduled backup, and more), not just this one, but
+// rollout_manager.py's own _backup_in_progress_entity only ever returns
+// this exact one as a tier-blocking entity_id, so matching by platform
+// alone is already exact here without needing a narrower, per-entity
+// check (unique_id isn't exposed to the frontend at all).
+function isBackupManagerEntity(hass, entityId) {
+  return !!(hass.entities && hass.entities[entityId] && hass.entities[entityId].platform === "backup");
 }
 
 // Shared by the "Installing" section's own stuck row and the detail
@@ -2069,50 +2450,214 @@ function _fetchMarketplaceRepoList(hass) {
   return _marketplaceRepoListPromise;
 }
 
-// { downloads, issues }, or null once confirmed there's genuinely nothing
-// to find (no Marketplace integration on this instance at all, or this
-// exact owner/repo isn't a known Marketplace repository, a legacy-HACS-
-// custom-repo install for instance). Same cache-plus-callback shape as
-// _fallbackBrandLogoUrl/_resolveBrandApiLogo above: returns whatever's
-// already known synchronously (undefined while still resolving), and
-// calls onResolved once a real network round trip actually finishes, for
-// a caller to re-render with.
+// Shared cache-plus-callback skeleton for a resolver that returns
+// whatever's already known synchronously (undefined while still
+// resolving), settles once a real fetch resolves, and queues every
+// caller's onResolved for the same key until that fetch settles (found by
+// /simplify, 2026-12-01: _resolveMarketplaceInfo/_resolveSpookBlueprintInfo/
+// _resolveDeviceIdentity below each hand-copied this same skeleton).
 //
-// _marketplaceInfoPending queues every caller's onResolved for a given
-// key until that key's fetch settles, then fires them all together. A
-// second call for the same key while the first fetch is still in flight
-// used to see the placeholder already in the cache and return
-// immediately, silently dropping its own onResolved; if that second call
-// came from a newer dialog render, the fetch's result then only ever
-// reached a detached render, and the one on screen never got its count.
+// pending queues every caller's onResolved for a given key until that
+// key's fetch settles, then fires them all together. A second call for
+// the same key while the first fetch is still in flight used to see the
+// placeholder already in the cache and return immediately, silently
+// dropping its own onResolved; if that second call came from a newer
+// dialog render, the fetch's result then only ever reached a detached
+// render, and the one on screen never got its count.
+//
+// fetch(hass, key) resolves to the final cacheable value (null for a
+// confirmed "nothing to find"), never rejects with something worth
+// showing -- a transient failure (network hiccup, backend momentarily
+// unavailable) is never cached: caching it would wrongly treat a one-off
+// failure as a stable "nothing to find", permanently hiding it for the
+// rest of the session even once the backend recovers. fireOnNull: whether
+// onResolved should still fire for a confirmed-null settle (most callers
+// only care about a real match and skip re-rendering for null, but
+// _resolveDeviceIdentity's own vote-nudge caller needs a definite answer
+// either way).
+function _makeCachedResolver({ cache, pending, fetch, fireOnNull = false }) {
+  return function resolve(hass, key, onResolved) {
+    if (cache.has(key)) return cache.get(key);
+    if (pending.has(key)) {
+      if (onResolved) pending.get(key).push(onResolved);
+      return undefined;
+    }
+    pending.set(key, onResolved ? [onResolved] : []);
+    const settle = (value) => {
+      cache.set(key, value);
+      const waiting = pending.get(key) || [];
+      pending.delete(key);
+      if (value || fireOnNull) waiting.forEach((cb) => cb(value));
+    };
+    fetch(hass, key)
+      .then(settle)
+      .catch(() => pending.delete(key));
+    return undefined;
+  };
+}
+
+// { downloads, issues }, or null once confirmed there's genuinely nothing to find
+// (no Marketplace integration on this instance at all, or this exact
+// owner/repo isn't a known Marketplace repository, a legacy-HACS-
+// custom-repo install for instance).
 const _marketplaceInfoCache = new Map();
 const _marketplaceInfoPending = new Map();
+const _resolveMarketplaceInfoCached = _makeCachedResolver({
+  cache: _marketplaceInfoCache,
+  pending: _marketplaceInfoPending,
+  fetch: (hass, key) =>
+    _fetchMarketplaceRepoList(hass).then((list) => {
+      const match = (list || []).find((r) => r.full_name && r.full_name.toLowerCase() === key);
+      if (!match) return null;
+      return hass
+        .callWS({ type: "marketplace/repository/info", repository_id: match.id })
+        .then((info) => ({ downloads: info.downloads, issues: info.issues }));
+    }),
+});
 function _resolveMarketplaceInfo(hass, owner, repo, onResolved) {
-  const key = `${owner}/${repo}`.toLowerCase();
-  if (_marketplaceInfoCache.has(key)) return _marketplaceInfoCache.get(key);
-  if (_marketplaceInfoPending.has(key)) {
-    if (onResolved) _marketplaceInfoPending.get(key).push(onResolved);
-    return undefined;
-  }
-  _marketplaceInfoPending.set(key, onResolved ? [onResolved] : []);
-  const settle = (value) => {
-    _marketplaceInfoCache.set(key, value);
-    const waiting = _marketplaceInfoPending.get(key) || [];
-    _marketplaceInfoPending.delete(key);
-    if (value) waiting.forEach((cb) => cb(value));
-  };
-  _fetchMarketplaceRepoList(hass).then((list) => {
-    const match = (list || []).find((r) => r.full_name && r.full_name.toLowerCase() === key);
-    if (!match) {
-      settle(null);
-      return;
-    }
+  return _resolveMarketplaceInfoCached(hass, `${owner}/${repo}`.toLowerCase(), onResolved);
+}
+
+// Spook's own blueprint-update entities (see https://spook.boo/blueprint/)
+// never carry their real source outside their own dialog: release_url
+// stays empty (confirmed live, 2026-11-08), so this panel's own normal
+// repoLinks (which only ever derives from release_url, see that
+// function's own top comment) finds nothing at all for one of these, and
+// the header menu doesn't even render in the first place (configuration/
+// repository/issues all come up empty). Every Spook-created entity's own
+// entity_picture falls back to Spook's own brand icon unless something
+// else overrides it, a free, synchronous hint already sitting on the
+// entity's own state, worth checking before ever asking the backend.
+const _SPOOK_BRAND_ICON_RE = /\/brands\/integration\/spook\//;
+function _looksLikeSpookEntity(hass, entityId) {
+  const state = hass.states && hass.states[entityId];
+  const picture = state && state.attributes && state.attributes.entity_picture;
+  return Boolean(picture && _SPOOK_BRAND_ICON_RE.test(picture));
+}
+
+// Only the backend can actually confirm *and* resolve this (see
+// device_identity.py's own async_spook_blueprint_info). entity_registry's
+// own unique_id isn't exposed to the frontend at all, and both the
+// blueprint file on disk and automations_with_blueprint/
+// scripts_with_blueprint's own live count are only reachable server-side.
+// Settles straight to null, synchronously, without ever calling the
+// backend, for the overwhelming majority of entities that don't even pass
+// _looksLikeSpookEntity above.
+const _spookBlueprintInfoCache = new Map();
+const _spookBlueprintInfoPending = new Map();
+const _resolveSpookBlueprintInfoCached = _makeCachedResolver({
+  cache: _spookBlueprintInfoCache,
+  pending: _spookBlueprintInfoPending,
+  fetch: (hass, entityId) =>
     hass
-      .callWS({ type: "marketplace/repository/info", repository_id: match.id })
-      .then((info) => settle({ downloads: info.downloads, issues: info.issues }))
-      .catch(() => settle(null));
+      .callWS({ type: "update_manager/spook_blueprint_source", entity_id: entityId })
+      .then((result) => (result && result.list_url ? result : null)),
+});
+function _resolveSpookBlueprintInfo(hass, entityId, onResolved) {
+  if (_spookBlueprintInfoCache.has(entityId)) return _spookBlueprintInfoCache.get(entityId);
+  if (!_looksLikeSpookEntity(hass, entityId)) {
+    // Not cached: unlike a real, confirmed backend answer (cached by
+    // _makeCachedResolver below), this is a cheap, synchronous read of
+    // the entity's own live state -- found live, 2026-11-10, History-
+    // dialog screenshot taken 1 minute after a real install:
+    // hass.states[entityId] can be transiently stale/absent right around
+    // an install's own reload, so a single false reading here isn't a
+    // stable fact worth permanently poisoning this entity_id with "not
+    // Spook" for the rest of the session. Every later call just
+    // re-checks this same cheap read instead.
+    return null;
+  }
+  return _resolveSpookBlueprintInfoCached(hass, entityId, onResolved);
+}
+
+// hass.entities[entityId].device_id is a free, synchronous pre-filter (no
+// device at all means no manufacturer/model to ever find, see
+// device_identity.py's own resolve_device_manufacturer_model) -- settles
+// straight to null for the overwhelming majority of entities without ever
+// calling the backend, same reasoning as _looksLikeSpookEntity above.
+// Unlike that one, this pre-filter result is cached (device_id itself is
+// a stable fact about the entity, not a live state read that can be
+// transiently stale).
+const _deviceIdentityCache = new Map();
+const _deviceIdentityPending = new Map();
+const _resolveDeviceIdentityCached = _makeCachedResolver({
+  cache: _deviceIdentityCache,
+  pending: _deviceIdentityPending,
+  fetch: (hass, entityId) =>
+    hass
+      .callWS({ type: "update_manager/device_identity", entity_id: entityId })
+      .then((result) => (result && result.manufacturer && result.model ? result : null)),
+  // Fires for null too, not just a real match -- the one existing caller
+  // (_openDetailDialog's own dialog-header reopen) never needed the null
+  // case (nothing new to show, so no need to rebuild), but
+  // _deviceIdentityPromise below (the vote-nudge's own scan) needs a
+  // definite answer either way, not just "eventually, if it's a real
+  // match". Harmless for that existing caller either way: a rebuild
+  // triggered by a null resolution just redraws the same content it
+  // already had.
+  fireOnNull: true,
+});
+function _resolveDeviceIdentity(hass, entityId, onResolved) {
+  if (_deviceIdentityCache.has(entityId)) return _deviceIdentityCache.get(entityId);
+  const deviceId = hass.entities && hass.entities[entityId] && hass.entities[entityId].device_id;
+  if (!deviceId) {
+    _deviceIdentityCache.set(entityId, null);
+    return null;
+  }
+  return _resolveDeviceIdentityCached(hass, entityId, onResolved);
+}
+
+// Promise-based wrapper around _resolveDeviceIdentity, for a caller that
+// genuinely needs to await a definite answer (null included) -- used by
+// the vote-nudge's own scan (_scanVoteNudgeCandidates) to tell apart two
+// entities that genuinely are different products (e.g. a Hue E27 vs. a
+// Hue GU10 bulb) from two that are truly the same device model, without
+// waiting on anything external: this is the same local device_identity
+// lookup the dialog header already uses, nothing to do with community
+// votes' own real (and, for a vote, genuinely slow -- it's processed via
+// a GitHub Action) propagation delay.
+function _deviceIdentityPromise(hass, entityId) {
+  return new Promise((resolve) => {
+    const result = _resolveDeviceIdentity(hass, entityId, resolve);
+    if (result !== undefined) resolve(result);
   });
-  return undefined;
+}
+
+// The dialog header's own manufacturer/model line, between the name and
+// the status badge (_buildDialogHeaderShell's own identityEl), only
+// for a genuine, vendor-issued Zigbee device (identity, from
+// _resolveDeviceIdentity, is already null for anything else). Never
+// repeats what the name already says: a name like "Sonoff BASICR3"
+// already states manufacturer and model itself, so showing "Sonoff
+// BASICR3" again right underneath would just be noise. When there's
+// nothing left to say but a Zigbee2MQTT link still applies, that link
+// itself becomes the line instead of disappearing outright, labeled
+// "Zigbee2MQTT" rather than repeating the device's own already-shown
+// manufacturer/model. Null only when there's genuinely nothing to show
+// at all (name already says it, and no Zigbee2MQTT link either).
+function _buildDeviceIdentityLine(friendlyName, identity) {
+  if (!identity) return null;
+  const { manufacturer, model, zigbee2mqtt_url: z2mUrl } = identity;
+  const haystack = (friendlyName || "").toLowerCase();
+  const alreadyNamed = haystack.includes(manufacturer.toLowerCase()) || haystack.includes(model.toLowerCase());
+  let text;
+  if (!alreadyNamed) {
+    text = `${manufacturer} ${model}`;
+  } else if (z2mUrl) {
+    text = "Zigbee2MQTT";
+  } else {
+    return null;
+  }
+  const el = document.createElement(z2mUrl ? "a" : "div");
+  el.className = "dialog-header-identity";
+  if (z2mUrl) {
+    el.href = z2mUrl;
+    el.target = "_blank";
+    el.rel = "noopener";
+    el.classList.add("dialog-header-identity-link");
+  }
+  el.textContent = text;
+  return el;
 }
 
 // Applies both decorations in one place -- shared by every release-notes
@@ -2126,11 +2671,91 @@ function _resolveMarketplaceInfo(hass, owner, repo, onResolved) {
 // already-linkified `[#1234](url)` output matches the bare #1234 inside
 // the brackets again, since `[` isn't a word character either, producing a
 // broken nested link).
-function _decorateReleaseNotes(notes, releaseUrl) {
+// fromVersion (optional, only ever used as a fallback when releaseUrl
+// itself doesn't resolve): a Supervisor add-on's own update entity never
+// sets release_url at all (confirmed against
+// homeassistant/components/hassio/update.py's own
+// SupervisorAddonUpdateEntity), so #1234/@username references in its own
+// release notes never became clickable links, even though working
+// markdown links to the exact same repo already sit right there in the
+// same text. _findSelfReferenceRepo below finds that same repo from a
+// self-reference link embedded in the notes themselves (a real, existing
+// fact about this entity, not a guess), the same self-reference
+// _findEmbeddedUpstreamRelease already recognizes and excludes, reused
+// here as a positive result instead, not duplicated. Direct user
+// feedback, 2026-08-12, confirmed live against Music Assistant Server's
+// own real release notes.
+function _decorateReleaseNotes(notes, releaseUrl, fromVersion) {
   if (!notes) return notes;
-  const parsed = _parseGithubReleaseUrl(releaseUrl);
+  const parsed = _parseGithubReleaseUrl(releaseUrl) || _findSelfReferenceRepo(notes, fromVersion);
   const linkified = parsed ? _linkifyGithubReferences(notes, parsed.owner, parsed.repo) : notes;
-  return _replaceGithubEmojiShortcodes(linkified);
+  return _stripImageDimensions(_replaceGithubEmojiShortcodes(linkified));
+}
+
+// Confirmed live, 2026-11-27, against a real release (frenck/spook
+// v5.12.0): GitHub's own release editor writes a raw <img width="1600"
+// height="947" ...> tag for a drag-and-dropped screenshot. ha-markdown's
+// own real CSS (confirmed against its actual source) only ever sets
+// `max-width: 100%` on img, no `height: auto` alongside it. The width/
+// height attributes pass through the sanitizer untouched and still map
+// to a real, if low-priority, CSS width/height (the standard HTML
+// "presentational hint" mechanism), so the browser shrinks the image's
+// width to fit a narrow dialog while its height stays pinned at the
+// attribute's own original, unscaled value, stretching/cropping it
+// instead of scaling proportionally. Stripped here instead of patching
+// ha-markdown's own shadow-DOM CSS (which outside CSS can't reach at all,
+// confirmed): with no declared width/height left at all, the image falls
+// back to its own real, correct intrinsic aspect ratio once loaded, and
+// max-width alone already scales that down correctly. Mirrored, not
+// shared, in release_notes_decoration.py's own strip_image_dimensions,
+// used by the get_release_notes service/History's own snapshot. Keep
+// both in sync by hand, same as _findSelfReferenceRepo above.
+//
+// Only above _LARGE_ENOUGH_TO_SHRINK px (either dimension): confirmed
+// live, 2026-11-27, stripping unconditionally broke a different, real
+// case in that exact same release body. Its own row of small social-
+// media icons (GitHub's own README-badge convention, <img width="18"
+// height="18">) rendered unconstrained-huge once their only sizing hint
+// was removed. A small image like that is never actually wide enough for
+// max-width:100% to ever shrink it in the first place, so its declared
+// size never mismatches anything, there's nothing to fix there, and it's
+// the one sizing hint it has (an SVG icon often has no meaningful
+// "natural" pixel size of its own to fall back on). 100 is comfortably
+// above any real icon convention (GitHub's own badges top out well under
+// that) and comfortably below any real screenshot's own typical width.
+const _LARGE_ENOUGH_TO_SHRINK = 100;
+function _stripImageDimensions(notes) {
+  if (!notes) return notes;
+  return notes.replace(/<img\b[^>]*>/gi, (tag) => {
+    const widthMatch = /\swidth=["'](\d+)["']/i.exec(tag);
+    const heightMatch = /\sheight=["'](\d+)["']/i.exec(tag);
+    const width = widthMatch ? parseInt(widthMatch[1], 10) : 0;
+    const height = heightMatch ? parseInt(heightMatch[1], 10) : 0;
+    if (width <= _LARGE_ENOUGH_TO_SHRINK && height <= _LARGE_ENOUGH_TO_SHRINK) return tag;
+    return tag.replace(/\s+(?:width|height)=["'][^"']*["']/gi, "");
+  });
+}
+
+// See _decorateReleaseNotes's own top comment for why this exists. Reuses
+// the exact same self-reference shape _findEmbeddedUpstreamRelease
+// already recognizes (a release-tag link whose own tag matches
+// fromVersion) as a genuine, positive match instead of something to
+// exclude while searching for a different, external project. Mirrored,
+// not shared, in release_notes_decoration.py's own find_self_reference_repo,
+// used by the get_release_notes service. Keep both in sync by hand.
+function _findSelfReferenceRepo(notes, fromVersion) {
+  if (!notes || !fromVersion) return null;
+  const normalizedFromVersion = fromVersion.replace(/^v/i, "").toLowerCase();
+  const linkRe = /https?:\/\/[^\s)]+/g;
+  const releaseRe = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/releases\/(?:tag\/)?([^/]+)/;
+  let match;
+  while ((match = linkRe.exec(notes)) !== null) {
+    const releaseMatch = releaseRe.exec(match[0]);
+    if (!releaseMatch) continue;
+    const [, owner, repo, tag] = releaseMatch;
+    if (tag.replace(/^v/i, "").toLowerCase() === normalizedFromVersion) return { owner, repo };
+  }
+  return null;
 }
 
 // Finds the one external (not this entity's own repo) GitHub release
@@ -2406,7 +3031,14 @@ class UpdateManagerPanel extends HTMLElement {
     this._updates = null;
     this._rolloutGroups = [];
     this._rolloutStatusByEntityId = new Map();
-    this._tierWaiting = new Set();
+    // entityId -> the specific other entity_id currently blocking it
+    // (rollout_manager.py's own tier_blocked_entity_ids, keyed the same
+    // way, value possibly null) -- a Map, not a Set, since 2026-11-13:
+    // direct user feedback, this now carries that name instead of just
+    // membership, the same "Waiting for X" treatment the Zigbee rollout
+    // queue's own badge already had.
+    this._tierWaiting = new Map();
+    this._tierWaitingBackup = new Set();
     this._stuck = new Map();
     // entityId -> Date.now() it was first observed installing=true, purely
     // client-side (distinct from rollout_manager.py's own server-side
@@ -2425,7 +3057,8 @@ class UpdateManagerPanel extends HTMLElement {
     // section for any reason -- feeds INSTALLING_SECTION_GRACE_MS's own
     // tolerance, see that constant's own comment and _buildUpdatesList.
     this._installingSectionLastSeenAt = new Map();
-    // entityId -> the last real (non-null) update_percentage seen -- feeds
+    // entityId -> { percentage, rememberedAt } for the last real
+    // (non-null) update_percentage seen -- feeds
     // _stateWithRememberedPercentage below.
     this._lastKnownPercentage = new Map();
     this._installLog = null;
@@ -2676,9 +3309,19 @@ class UpdateManagerPanel extends HTMLElement {
       this._rolloutGroups = updatesResp.rollout_groups || [];
       this._rebuildRolloutStatusMap();
       // Tier-gate equivalent of _rolloutGroups above (see rollout_manager.py's
-      // own tier_blocked_entity_ids/stuck_entity_ids) -- entityId Sets, not
-      // arrays, since every use of these is a membership check.
-      this._tierWaiting = new Set(updatesResp.tier_waiting || []);
+      // own tier_blocked_entity_ids) -- entity_id -> the specific other
+      // entity_id blocking it (or null), a plain object over the wire,
+      // rebuilt into a Map here the same way this._rolloutStatusByEntityId
+      // already is.
+      this._tierWaiting = new Map(Object.entries(updatesResp.tier_waiting || {}));
+      // Subset of this._tierWaiting's own keys blocked specifically by
+      // Home Assistant's own backup lock (rollout_manager.py's own
+      // tier_blocked_due_to_backup_entity_ids) -- consulted alongside it
+      // to say "waiting for X's own backup to finish" instead of the
+      // more general "waiting for X to finish", direct user feedback,
+      // 2026-11-24 ("alleen de backup hoeft klaar te zijn, niet de
+      // update").
+      this._tierWaitingBackup = new Set(updatesResp.tier_waiting_backup || []);
       // entityIds rollout_manager.py's own periodic tracking has recently
       // (see its own _RECENTLY_INSTALLING_GRACE) observed in_progress true
       // -- consulted by _isEffectivelyInstalling as a source of truth that
@@ -2697,7 +3340,22 @@ class UpdateManagerPanel extends HTMLElement {
           { since: new Date(info.since), isZigbee: !!info.is_zigbee },
         ])
       );
+      // Compared against the module-level _lastKnownNewestInstall (see its
+      // own comment -- not this._installLog, a fresh instance's own copy
+      // starts undefined regardless of whether the module-level cache
+      // below already holds a real, still-valid outcome from before).
+      // Invalidates the vote-nudge's own cached outcome only when a
+      // genuinely new install actually landed, not on every call this
+      // method gets: _checkForNewUpdateEntities calls this for *any*
+      // update.* entity's signature change anywhere in the house, most of
+      // which have nothing to do with which History entry should be
+      // offered here.
       this._installLog = logResp.entries.slice().reverse();
+      const newestInstall = this._installLog[0]?.installed_at;
+      if (newestInstall !== _lastKnownNewestInstall) {
+        _voteNudgeOutcome = undefined;
+        _lastKnownNewestInstall = newestInstall;
+      }
       // Also true (not just after a real "load older" fetch) when the
       // backend's own default page already covers everything -- a quiet
       // instance where nothing falls outside DEFAULT_PAGE_POLICY has
@@ -2732,6 +3390,7 @@ class UpdateManagerPanel extends HTMLElement {
         }
         this._formData = {
           enabled: true,
+          ai_safety_check_entity_id: null,
           excluded_entities: [],
           whitelisted_entities: [],
           trusted_voters: [],
@@ -2888,10 +3547,11 @@ class UpdateManagerPanel extends HTMLElement {
   // review, 2026-08-01: caching the promise unconditionally meant a single
   // bad request poisoned this exact cache key for the rest of the panel's
   // lifetime, indistinguishable from a confirmed "this release genuinely
-  // has no notes" result. Only a result that actually resolved (even to
-  // null, meaning the fetch succeeded but truly found nothing) is worth
-  // remembering; only a call that itself threw deserves a real retry next
-  // time.
+  // has no notes" result. A resolved-but-empty result isn't cached either
+  // (see the guard right below, same reasoning as _fetchNativeReleaseNotes
+  // further down this file) -- a release's own notes can be filled in
+  // after the fetch already ran once, so only a call that itself threw or
+  // genuinely found something deserves to be remembered.
   // Returns { notes, correctedUrl }, not just notes -- found by review,
   // 2026-08-03: a to_version match corrects the *notes* to the version
   // actually being described (see the backend's own docstring), but the
@@ -2930,7 +3590,12 @@ class UpdateManagerPanel extends HTMLElement {
       return { notes: null, correctedUrl: null };
     }
     const resolved = { notes: (result && result.notes) || null, correctedUrl: (result && result.corrected_url) || null };
-    this._releaseNotesCache.set(cacheKey, resolved);
+    // Only a real result is worth caching, same reasoning and same live
+    // bug class as _fetchNativeReleaseNotes above (found by /code-review,
+    // 2026-12-02): a GitHub release's notes can themselves be filled in
+    // after the release/tag already exists, so a resolved-but-empty fetch
+    // here isn't necessarily a permanent fact either.
+    if (resolved.notes) this._releaseNotesCache.set(cacheKey, resolved);
     return resolved;
   }
 
@@ -2969,17 +3634,105 @@ class UpdateManagerPanel extends HTMLElement {
   // a newly-available version must never serve a stale, older version's
   // own cached notes. Same "don't cache a transient failure" reasoning as
   // _fetchGithubReleaseNotesFallback above too.
+  // Returns {notes, messages}, never the bare result HA Core's own
+  // websocket command replies with directly. Confirmed against the real
+  // merged source (home-assistant/core#178125, home-assistant/frontend#55388,
+  // HA Core 2026.12): update/release_notes used to reply with a plain
+  // string|null, and now replies with {release_notes, messages} instead
+  // (messages: {severity: "info"|"warning"|"error", message}[], e.g. "do
+  // not unplug the device while updating", the same thing more-info-
+  // update.ts itself now renders as its own ha-alert per message, right
+  // above the actual notes). Every caller here used to treat the bare
+  // result as the notes text directly, which would have silently broken
+  // (an object truthy where a null used to mean "nothing to show", object
+  // text rendered as markdown) the moment a user's Core reached 2026.12.
+  // Normalized once, right here, so nothing downstream needs its own
+  // version-shape check. Passes this._hass.language through too, same as
+  // updateReleaseNotes's own real call (confirmed against its source);
+  // without it the messages below would still arrive, just translated
+  // into whatever language this HA instance's own backend defaults to
+  // instead of the viewer's own.
   async _fetchNativeReleaseNotes(entityId, version) {
     const cacheKey = `native:${entityId}:${version}`;
     if (this._releaseNotesCache.has(cacheKey)) return this._releaseNotesCache.get(cacheKey);
-    let notes;
+    let result;
     try {
-      notes = await this._hass.callWS({ type: "update/release_notes", entity_id: entityId });
+      result = await this._hass.callWS({
+        type: "update/release_notes",
+        entity_id: entityId,
+        language: this._hass.language,
+      });
     } catch {
-      return null;
+      // `language` is an optional field, only there so
+      // _async_translate_release_notes_messages can translate each
+      // message's own severity text (see this method's own comment
+      // below) -- found live, 2026-12-02: a real instance rejected this
+      // exact call outright over `language` (confirmed: the identical
+      // call without it succeeded on retry, immediately below), most
+      // likely a Home Assistant Core version whose own websocket schema
+      // for this field doesn't match what this project tested against.
+      // Entities with no releaseUrl at all (every Supervisor add-on) have
+      // nothing to fall back to once this call fails, so retrying once
+      // without the one optional field that could be the cause is worth
+      // it before giving up on real, otherwise-available notes entirely.
+      try {
+        result = await this._hass.callWS({ type: "update/release_notes", entity_id: entityId });
+      } catch {
+        return { notes: null, messages: [] };
+      }
     }
-    this._releaseNotesCache.set(cacheKey, notes);
-    return notes;
+    const normalized =
+      result && typeof result === "object"
+        ? { notes: result.release_notes, messages: result.messages || [] }
+        : { notes: result, messages: [] };
+    // Only a real result is worth caching. A resolved-but-empty one (seen
+    // live, 2026-11-30, a Supervisor add-on whose changelog wasn't ready
+    // yet the first time this dialog was opened) has no releaseUrl to fall
+    // back on for an add-on, so once cached it hid the whole section for
+    // the rest of the session, even once the real notes became available,
+    // confirmed by the service/AI-check path (no cache of its own) getting
+    // them fine on the exact same entity.
+    if (normalized.notes) this._releaseNotesCache.set(cacheKey, normalized);
+    return normalized;
+  }
+
+  // Same cache, a "z2mota" key prefix -- the dialog's own final fallback,
+  // called whenever neither _fetchNativeReleaseNotes nor
+  // _fetchGithubReleaseNotesFallback had anything at all (Zigbee2MQTT never
+  // surfaces its own OTA-check release notes through the generic MQTT
+  // update entity, confirmed against its real source -- see
+  // websocket_api.py's own _handle_zigbee_ota_release_notes docstring for
+  // the full reasoning). Not gated here on entity/integration type at
+  // all, deliberately -- called unconditionally below for every entity
+  // that reaches this point with nothing else to show; the backend's own
+  // exact-match rule (model_id + fileVersion, see
+  // zigbee_ota_release_notes.py) is already the real, cheap no-op for
+  // anything that isn't a genuine match.
+  async _fetchZigbeeOtaReleaseNotesFallback(entityId, fromVersion, toVersion) {
+    const cacheKey = `z2mota:${entityId}:${fromVersion}:${toVersion}`;
+    if (this._releaseNotesCache.has(cacheKey)) return this._releaseNotesCache.get(cacheKey);
+    let result;
+    try {
+      result = await this._hass.callWS({ type: "update_manager/zigbee_ota_release_notes", entity_id: entityId });
+    } catch {
+      return { notes: null, sourceUrl: null };
+    }
+    const resolved = { notes: (result && result.release_notes) || null, sourceUrl: (result && result.source_url) || null };
+    // Same "only a real result is worth caching" guard as
+    // _fetchNativeReleaseNotes/_fetchGithubReleaseNotesFallback above.
+    if (resolved.notes) this._releaseNotesCache.set(cacheKey, resolved);
+    return resolved;
+  }
+
+  // Shared by both release-notes branches below (supportsReleaseNotes and
+  // its own GitHub-only else) -- each repeated this exact "still nothing?
+  // try the Zigbee OTA fallback" block verbatim before this was factored
+  // out (found by /simplify review). A no-op ({ notes, sourceUrl: null })
+  // whenever notes is already non-empty, so a caller can always run this
+  // unconditionally rather than re-checking itself.
+  async _applyZigbeeOtaFallback(notes, entityId, installedVersion, latestVersion) {
+    if (notes) return { notes, sourceUrl: null };
+    return this._fetchZigbeeOtaReleaseNotesFallback(entityId, installedVersion, latestVersion);
   }
 
   // "Also see: OWNER/REPO's own release notes" -- direct user feedback,
@@ -3109,7 +3862,7 @@ class UpdateManagerPanel extends HTMLElement {
       // that later await -- this only silences the premature warning.
       verdictRefresh.catch(() => {});
       if (updateEntityIds.length) {
-        this._showToast(this._tr.checking_updates_toast);
+        this._showToast(this._tr.refreshing_toast);
         await this._hass.callService("homeassistant", "update_entity", { entity_id: updateEntityIds });
         // There's no reliable way to know when every one of those polls has
         // actually finished (same reasoning HA's own checkForEntityUpdates
@@ -3733,19 +4486,32 @@ class UpdateManagerPanel extends HTMLElement {
   // since a "ready" entity is never skipped/postponed by our own grouping
   // to begin with.
   //
-  // No client-side tiering here anymore -- the same disruption-order
-  // (safe/firmware/host_firmware/supervisor/core/os) is now enforced
-  // server-side, in rollout_manager.py's own tier gate (install_tiers.py),
-  // the exact same shared gate every dispatch path already goes through
-  // regardless of how it was triggered. This method is back to exactly
-  // what it always was before that existed: fire every entity concurrently,
-  // let the server decide per entity_id whether to actually dispatch now
-  // or hold it back -- see _buildUpdatesList's own "ready" row loop
-  // (this._tierWaiting/this._stuck) for how the panel shows that back.
+  // No real client-side tiering here, just the one Core-first tie-break
+  // sorted in just above. The actual disruption-order decision (only
+  // Core and a ZHA firmware update genuinely wait on each other, see
+  // install_tiers.py's own module docstring for the full, reconsidered
+  // reasoning) is enforced server-side, in rollout_manager.py's own
+  // tier gate, the exact same shared gate every dispatch path already
+  // goes through regardless of how it was triggered. Every request in
+  // the array still fires, let the server decide per entity_id whether
+  // to actually dispatch now or hold it back. See _buildUpdatesList's
+  // own "ready" row loop (this._tierWaiting/this._stuck) for how the
+  // panel shows that back.
   async _updateAllInGroup(group) {
     const entityIds = group.entities
       .filter((u) => !this._isEffectivelyInstalling(u.entity_id))
-      .map((u) => u.entity_id);
+      .map((u) => u.entity_id)
+      // Core moved to the front, not a reintroduction of client-side
+      // tiering (see the comment just below): rollout_manager.py's own
+      // tier gate already decides who actually waits for whom, this
+      // only breaks the tie on who gets there first when both are
+      // requested in the exact same breath. .map(...) below still fires
+      // every request in the array's own order (each callWS call itself
+      // sends synchronously, before Promise.allSettled awaits any of
+      // them), so Core's own request reaches the server, and claims its
+      // own tier-gate slot, before a ZHA firmware request in the same
+      // batch gets the chance to.
+      .sort((a, b) => (a === CORE_UPDATE_ENTITY_ID ? -1 : b === CORE_UPDATE_ENTITY_ID ? 1 : 0));
     if (!entityIds.length) return;
     // Fired immediately, before any of the actual dispatch/reload work
     // below -- clicking Update all otherwise showed nothing happening
@@ -4029,6 +4795,27 @@ class UpdateManagerPanel extends HTMLElement {
     return badge;
   }
 
+  // Both the Zigbee rollout queue and the disruption-order tier gate name
+  // the one specific entity_id they're each waiting on (tr.waiting_for_entity,
+  // shared text -- see that key's own comment), falling back to the
+  // plain tr.tier_waiting_text only for the tier gate's own rare "nothing
+  // currently blocks it, by this exact snapshot" case (see
+  // rollout_manager.py's own tier_blocked_entity_ids). Shared by
+  // _buildInstallingCard's own timer badge and _buildTimeline's own Step 4
+  // detail line, which otherwise each hand-copied this same decision tree
+  // (found by /simplify, 2026-12-01).
+  _describeWaitingFor(tr, entityId, isQueuedInRollout, rolloutStatus, tierBlockingEntityId) {
+    if (isQueuedInRollout) {
+      return tr.waiting_for_entity(friendlyEntityName(this._hass, rolloutStatus.waitingForEntityId));
+    }
+    if (!tierBlockingEntityId) return tr.tier_waiting_text;
+    if (isBackupManagerEntity(this._hass, tierBlockingEntityId)) return tr.waiting_for_backup_text;
+    if (this._tierWaitingBackup.has(entityId)) {
+      return tr.waiting_for_entity_backup_text(friendlyEntityName(this._hass, tierBlockingEntityId));
+    }
+    return tr.waiting_for_entity(friendlyEntityName(this._hass, tierBlockingEntityId));
+  }
+
   // One row, reused for both the Updates and History lists (see
   // _buildUpdateRow/_buildHistoryRow) -- state-badge as the real entity
   // icon (slot="start"), name as the headline, a single supporting-text
@@ -4156,12 +4943,9 @@ class UpdateManagerPanel extends HTMLElement {
   // _installingEntityIds), never reordered there, same principle the
   // rollout-queue-only version already established.
   //
-  // Zigbee waits keep their own, named "waiting for X" text (always
-  // exactly one specific device directly in front, a single-file queue);
-  // tier waits stay generic (tr.tier_waiting_text) -- the tier ahead can
-  // be several entities at once (every "safe" update in the same batch),
-  // so there's no one name to point at, same reasoning already settled
-  // for the tier gate's own badge text.
+  // What this is actually waiting on (the timer badge's own statusText
+  // below) is decided by _describeWaitingFor, shared with _buildTimeline's
+  // own Step 4 detail line.
   _buildInstallingCard(entityIds) {
     const tr = this._tr;
     const { card, content } = this._buildCardShell(tr.installing_section_title);
@@ -4184,14 +4968,25 @@ class UpdateManagerPanel extends HTMLElement {
     // own members sorted by their real queue position, so each one prints
     // directly below the entity its own "Waiting for X" badge names, not
     // scattered through the list in whatever arbitrary order entityIds
-    // itself happens to carry (see this method's own comment above).
-    // null for anything with no rollout group at all (tier-blocked, or
-    // genuinely nothing to pace against) -- left in its existing relative
-    // order, same stable-sort guarantee the undifferentiated tier already
-    // relied on before this.
+    // itself happens to carry (see this method's own comment above). A
+    // tier-blocked entry has no equivalent real "position" of its own to
+    // sort by (_tier_blocking_entity's own docstring: more than one
+    // entity can genuinely block at once, this just names one of them) --
+    // grouped by its own blocking entity_id instead, direct user
+    // feedback, 2026-11-13: not positioned relative to that entity's own
+    // exact place in this same list the way a rollout queue member is,
+    // but every entry waiting on the same thing at least prints together
+    // now, instead of scattered arbitrarily the way it was before this
+    // existed. null (left in its existing relative order, same
+    // stable-sort guarantee as before) only for an entry with neither --
+    // genuinely nothing to group by.
     const rolloutSortKey = (entityId) => {
       const status = this._rolloutStatusFor(entityId);
-      return status && status.groupKey != null ? `${status.groupKey}\u0000${String(status.position).padStart(6, "0")}` : null;
+      if (status && status.groupKey != null) {
+        return `0\u0000${status.groupKey}\u0000${String(status.position).padStart(6, "0")}`;
+      }
+      const blockingEntityId = this._tierWaiting.get(entityId);
+      return blockingEntityId ? `1\u0000${blockingEntityId}` : null;
     };
     entityIds
       .slice()
@@ -4208,7 +5003,10 @@ class UpdateManagerPanel extends HTMLElement {
         // "installed → latest", matching the main Updates list's own rows
         // right above this card (_buildUpdatesList) and the History tab's
         // own (_buildHistoryList), direct user feedback, 2026-11-05.
-        const supportingText = [deviceAreaName(this._hass, entityId), u ? `${u.installed_version} → ${u.latest_version}` : null]
+        const supportingText = [
+          deviceAreaName(this._hass, entityId),
+          u ? formatVersionJump(u.installed_version, u.latest_version, u.installed_version_real, u.latest_version_real) : null,
+        ]
           .filter(Boolean)
           .join(" ⋅ ");
         let timerBadgeInfo;
@@ -4228,17 +5026,18 @@ class UpdateManagerPanel extends HTMLElement {
           // walk of the same groups, built fresh here just to get the same
           // predecessor's name. Genuinely queued-behind-someone (status
           // !== "installing") gets that entity's own name; anything else
-          // reaching this branch is either genuinely tier-waiting, or an
-          // entity INSTALLING_SECTION_GRACE_MS is still holding a spot for
-          // after it was actually released (see _buildUpdatesList's own
-          // comment) -- both fall back to the same generic text, since
-          // neither has one specific entity's name worth naming.
+          // reaching this branch is either genuinely tier-waiting (now
+          // also named, via this._tierWaiting -- see this method's own
+          // comment above), or an entity INSTALLING_SECTION_GRACE_MS is
+          // still holding a spot for after it was actually released (see
+          // _buildUpdatesList's own comment), which has no name of its
+          // own either way.
           const rolloutStatus = this._rolloutStatusFor(entityId);
-          if (rolloutStatus) {
-            timerBadgeInfo = { statusIcon: ICON_CLOCK_OUTLINE, statusText: tr.rollout_queue_waiting(friendlyEntityName(this._hass, rolloutStatus.waitingForEntityId)) };
-          } else {
-            timerBadgeInfo = { statusIcon: ICON_CLOCK_OUTLINE, statusText: tr.tier_waiting_text };
-          }
+          const tierBlockingEntityId = this._tierWaiting.get(entityId);
+          timerBadgeInfo = {
+            statusIcon: ICON_CLOCK_OUTLINE,
+            statusText: this._describeWaitingFor(tr, entityId, !!rolloutStatus, rolloutStatus, tierBlockingEntityId),
+          };
         }
         list.appendChild(
           this._buildListRow(entityId, supportingText, () => this._openDetailDialog(entityId), timerBadgeInfo)
@@ -4298,7 +5097,7 @@ class UpdateManagerPanel extends HTMLElement {
   _stateWithRememberedPercentage(entityId, state) {
     const live = state && state.attributes && state.attributes.update_percentage;
     if (live != null) {
-      this._lastKnownPercentage.set(entityId, live);
+      this._lastKnownPercentage.set(entityId, { percentage: live, rememberedAt: Date.now() });
       return state;
     }
     if (!this._isEffectivelyInstalling(entityId, state)) {
@@ -4306,9 +5105,10 @@ class UpdateManagerPanel extends HTMLElement {
       return state;
     }
     const remembered = this._lastKnownPercentage.get(entityId);
-    return remembered == null
-      ? state
-      : { ...state, attributes: { ...state.attributes, update_percentage: remembered } };
+    if (remembered == null || Date.now() - remembered.rememberedAt >= REMEMBERED_PERCENTAGE_GRACE_MS) {
+      return state;
+    }
+    return { ...state, attributes: { ...state.attributes, update_percentage: remembered.percentage } };
   }
 
   // Rebuilds this._rolloutStatusByEntityId from this._rolloutGroups --
@@ -4426,7 +5226,7 @@ class UpdateManagerPanel extends HTMLElement {
     }
 
     if (!this._updates.length) {
-      outer.appendChild(buildEmptyStateCard(tr.updates_empty));
+      outer.appendChild(this._buildUpdatesEmptyState(tr.updates_empty_title, tr.updates_empty));
       return outer;
     }
 
@@ -4530,7 +5330,7 @@ class UpdateManagerPanel extends HTMLElement {
     // the page whenever something was also actively installing/queued at
     // the same time -- not every update, contradicting its own wording.
     if (!groups.length && !installingEntityIds.length) {
-      outer.appendChild(buildEmptyStateCard(tr.updates_hidden_by_filter));
+      outer.appendChild(this._buildUpdatesEmptyState(tr.updates_empty_title, tr.updates_hidden_by_filter));
       return outer;
     }
 
@@ -4599,7 +5399,7 @@ class UpdateManagerPanel extends HTMLElement {
               u.entity_id,
               [
                 deviceAreaName(this._hass, u.entity_id),
-                `${u.installed_version} → ${u.latest_version}` +
+                formatVersionJump(u.installed_version, u.latest_version, u.installed_version_real, u.latest_version_real) +
                   (u.status === "skipped" && !installingNow ? ` (${tr.status_skipped_suffix})` : ""),
               ]
                 .filter(Boolean)
@@ -4616,6 +5416,425 @@ class UpdateManagerPanel extends HTMLElement {
 
     outer.appendChild(wrap);
     return outer;
+  }
+
+  // The Updates tab's own two empty states -- genuinely nothing left to
+  // update (tr.updates_empty) and everything hidden by the overflow
+  // menu's own filters (tr.updates_hidden_by_filter) -- share this one
+  // builder: either way, no actionable row is actually on screen right
+  // now, so both get the same celebratory icon/color treatment and the
+  // same vote-nudge opportunity underneath, just with their own already-
+  // distinct primaryText. Two stacked cards, deliberately unequal in
+  // weight: this page exists to update things, so the primary card's own
+  // text stays primary; the vote-nudge underneath is secondary, both
+  // visually (the .hint-styled intro text, no heading of its own) and in
+  // when it appears -- only once resolved async, well after the primary
+  // card is already on screen.
+  _buildUpdatesEmptyState(title, text) {
+    const tr = this._tr;
+    const wrap = document.createDocumentFragment();
+
+    // Same visual recipe as the detail dialog's own .dialog-header
+    // (_buildDialogHeaderShell) -- big centered icon, bold title, text
+    // below -- but its own dedicated classes, not literally shared ones:
+    // that header's real markup is built around a live entity's
+    // state-badge, which doesn't apply here at all.
+    const card = document.createElement("ha-card");
+    card.outlined = true;
+    const header = document.createElement("div");
+    header.className = "empty-state-header";
+    const icon = document.createElement("ha-svg-icon");
+    icon.className = "empty-state-icon";
+    icon.path = ICON_CHECK_CIRCLE;
+    header.appendChild(icon);
+    const titleEl = document.createElement("div");
+    titleEl.className = "empty-state-title";
+    titleEl.textContent = title;
+    header.appendChild(titleEl);
+    const textEl = document.createElement("div");
+    textEl.className = "empty-state-text";
+    textEl.textContent = text;
+    header.appendChild(textEl);
+    card.appendChild(header);
+    wrap.appendChild(card);
+
+    // Resolved once per _loadAll() snapshot (_voteNudgeOutcome itself,
+    // reset to undefined there -- see that method's own comment), not
+    // once per render --
+    // direct user feedback: switching tabs away and back re-ran the whole
+    // github_link_status + verdict_for_version scan from scratch every
+    // single time, which read as broken/reloading rather than just
+    // genuinely new data.
+    //
+    // Nothing of the vote-nudge section itself (not even its own heading)
+    // is built here until the outcome is actually known, unlike an
+    // earlier version of this that showed the heading + a loading spinner
+    // immediately -- direct user feedback: when that resolved to "nothing
+    // to show" (the common case for most visits), the whole section
+    // flashed in as a loader and then vanished again, reading as broken
+    // rather than "turns out there's nothing right now". Built by
+    // _buildVoteNudgeSection and inserted right after the primary card
+    // above (`card`, still in scope) only once resolved, and only if
+    // outcome.type isn't "none" -- this page's own layout never reserves
+    // space for it in the meantime.
+    if (_voteNudgeOutcome) {
+      if (_voteNudgeOutcome.type !== "none") wrap.appendChild(this._buildVoteNudgeSection(tr, _voteNudgeOutcome));
+      return wrap;
+    }
+
+    // Guarded the same isStale() shape the detail dialog's own async
+    // sections already use against a closed/reopened dialog -- scoped
+    // here to "did this exact empty-state build get superseded" instead
+    // (tab switched away, or _renderContent ran again, e.g. a new update
+    // just got announced, before this resolved).
+    const generation = (this._voteNudgeGeneration = (this._voteNudgeGeneration || 0) + 1);
+    const isStale = () => this._tab !== "updates" || this._voteNudgeGeneration !== generation;
+
+    (async () => {
+      let status;
+      try {
+        status = await this._hass.callWS({ type: "update_manager/github_link_status" });
+      } catch {
+        // Left unresolved on a transient failure (not cached as "none")
+        // -- the next tab visit tries again fresh instead of a network
+        // blip permanently suppressing it for the rest of the session.
+        return;
+      }
+      if (isStale()) return;
+      // No GitHub account linked: nothing shown at all, same as "none"
+      // below -- direct user feedback, removing the earlier link-nudge
+      // variant that prompted toward Settings instead.
+      if (status.status !== "linked") {
+        _voteNudgeOutcome = { type: "none" };
+        return;
+      }
+
+      // Finds up to 2 qualifying candidates, not just 1 -- the first is
+      // shown now, the second is kept in reserve (_voteNudgePrefetched)
+      // so a vote on the first can promote it instantly afterward, no
+      // spinner, see _advanceVoteNudge's own docstring for why.
+      const [first, second] = await this._scanVoteNudgeCandidates(2);
+      if (isStale()) return;
+      _voteNudgePrefetched = second || null;
+      _voteNudgeOutcome = first ? { type: "candidate", entry: first.entry, counts: first.counts } : { type: "none" };
+      if (_voteNudgeOutcome.type !== "none") {
+        card.insertAdjacentElement("afterend", this._buildVoteNudgeSection(tr, _voteNudgeOutcome));
+      }
+    })();
+
+    return wrap;
+  }
+
+  // The vote-nudge section itself (.history-section-heading + its body),
+  // only ever built once the outcome is already known -- see
+  // _buildUpdatesEmptyState's own comment for why nothing is built
+  // speculatively ahead of that. Only ever called for outcome.type
+  // "candidate" -- "none" (no GitHub account linked, or genuinely nothing
+  // left to rate) never calls this at all.
+  _buildVoteNudgeSection(tr, outcome) {
+    const nudgeSection = document.createElement("div");
+    nudgeSection.className = "vote-nudge-section";
+    const heading = document.createElement("h2");
+    heading.className = "history-section-heading";
+    heading.textContent = tr.vote_nudge_heading;
+    nudgeSection.appendChild(heading);
+    const nudgeBody = document.createElement("div");
+    // Named so _advanceVoteNudge can re-find this exact element fresh from
+    // the live DOM later, instead of trusting a reference that a full
+    // _renderContent() rebuild (a background refresh, while a vote's own
+    // report dialog was still open) may have already detached.
+    nudgeBody.className = "vote-nudge-body";
+    nudgeSection.appendChild(nudgeBody);
+    this._renderVoteNudgeCandidate(nudgeBody, tr, outcome.entry, outcome.counts);
+    return nudgeSection;
+  }
+
+  // Deduped to each entity's own single newest entry first (walking
+  // this._installLog in its own newest-first order for that part
+  // specifically) -- an entity that's since moved on to a newer version
+  // has no business surfacing an older, still-unvoted jump here, only its
+  // latest one ever counts (if that one isn't itself within the last 30
+  // days -- same "This month" cutoff historySections' own bucketing
+  // already uses, see daysSince -- this entity is skipped entirely, not
+  // fallen back to an older entry of its own). Direct user feedback:
+  // rating a jump that old doesn't tell anyone currently deciding whether
+  // to install a *recent* update anything useful, and left unbounded,
+  // this would otherwise keep reaching further back through the entire
+  // History for as long as the user kept voting, well past the point of
+  // being relevant to anyone. Any History entry is eligible here, not
+  // just a manual install -- direct user feedback, overriding this
+  // feature's own earlier manual-only design: "rate the jump", not "rate
+  // something you personally clicked Install on".
+  //
+  // Shuffled before probing, not left in that same newest-first order --
+  // direct user feedback, discussed and settled on over sorting oldest-
+  // first (more "soak time" to notice a problem, but risks aging back out
+  // of the 30-day window before ever being offered) or newest-first
+  // (topical, but not always enough time to have an opinion yet): no
+  // deliberate preference either way, every eligible candidate gets an
+  // equal shot. Shuffled before the VOTE_NUDGE_SCAN_LIMIT slice below, not
+  // after -- a shuffle-then-cap over the whole eligible pool is a real
+  // random sample of it; capping to the newest 10 first and only
+  // shuffling *within* that subset would still have been recency-biased
+  // in disguise.
+  //
+  // _voteNudgeSeenEntityIds (module-level, see its own comment): every
+  // entity already resolved this session -- shown, prefetched, or voted
+  // on -- excluded here too, so _advanceVoteNudge's own background refill
+  // actually advances to the next untried entities on every vote instead
+  // of re-probing ones already known, which otherwise kept the same
+  // handful occupying VOTE_NUDGE_SCAN_LIMIT's own probe window call after
+  // call.
+  //
+  // Probes at most VOTE_NUDGE_SCAN_LIMIT entries past both of those
+  // exclusions, stopping once `limit` qualifying (identifiable, not yet
+  // voted) ones are found -- returns fewer than `limit` (down to none) if
+  // that many simply don't exist within that probe budget.
+  async _scanVoteNudgeCandidates(limit) {
+    const seenEntities = new Set();
+    const candidates = [];
+    for (const entry of this._installLog) {
+      if (seenEntities.has(entry.entity_id)) continue;
+      seenEntities.add(entry.entity_id);
+      if (_voteNudgeSeenEntityIds.has(entry.entity_id)) continue;
+      if (daysSince(entry.installed_at) < 30) candidates.push(entry);
+    }
+    // Fisher-Yates, in place -- candidates is this scan's own fresh local
+    // array, never read elsewhere, nothing else depends on its order.
+    for (let i = candidates.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+    }
+    const found = [];
+    for (const entry of candidates.slice(0, VOTE_NUDGE_SCAN_LIMIT)) {
+      if (found.length >= limit) break;
+      // Local, instant, no round trip to anything external -- see
+      // _voteNudgeSeenJumps' own comment for why this is real device
+      // identity (manufacturer/model), not just the version string.
+      // Entries with no device at all (identity resolves to null -- a
+      // HACS/Core/app entity, not a physical device) have no sibling to
+      // worry about, so they're never excluded by this check.
+      const identity = await _deviceIdentityPromise(this._hass, entry.entity_id);
+      const jumpKey = identity ? `${identity.manufacturer}/${identity.model}::${entry.to_version}` : null;
+      if (jumpKey && _voteNudgeSeenJumps.has(jumpKey)) continue;
+      let result;
+      try {
+        result = await this._hass.callWS({
+          type: "update_manager/verdict_for_version",
+          entity_id: entry.entity_id,
+          version: entry.to_version,
+        });
+      } catch {
+        // Not marked seen -- a transient failure to resolve this entry
+        // shouldn't permanently exclude it, unlike every outcome below,
+        // which all resolved successfully.
+        continue;
+      }
+      // Marked seen for every resolved outcome, not only "identifiable and
+      // not yet voted" -- this entity's own verdict is now a known, stable
+      // fact for this session either way (unidentifiable, already voted,
+      // own_repo, or a genuine new candidate), so none of those should be
+      // re-probed on a later refill either. Found by /code-review: this
+      // used to only mark the two cases below, silently contradicting this
+      // method's own opening comment ("every entity already resolved this
+      // session... excluded here too") for an unidentifiable or
+      // already-voted entry, wasting part of every scan's fixed probe
+      // budget re-querying the same ones indefinitely.
+      _voteNudgeSeenEntityIds.add(entry.entity_id);
+      if (jumpKey) _voteNudgeSeenJumps.add(jumpKey);
+      if (result.identifiable && !result.my_verdict && !result.own_repo) {
+        // own_repo (direct user feedback, 2026-11-13: nudging someone to
+        // vote on their own release is pointless, that vote is accepted
+        // server-side -- see websocket_api.py's own
+        // _handle_verdict_for_version -- but never counts toward the
+        // public tally) is excluded from `found` here, already marked seen
+        // just above like every other resolved outcome.
+        found.push({ entry, counts: result.verdict || { healthy_count: 0, problematic_count: 0 } });
+      }
+    }
+    return found;
+  }
+
+  // Called once a vote on the currently-shown candidate actually lands
+  // (healthy here, problematic via _openReportDialog's own onVoted).
+  // Promotes the already-prefetched next candidate instantly if one's
+  // ready -- no spinner, no round trip -- direct user feedback: voting
+  // used to always fall back to a full rescan, which, even fast, still
+  // showed the loader again right after the one moment it mattered most
+  // to feel instant. Silently refills the prefetch slot in the background
+  // afterward (already excluded from that scan via _voteNudgeSeenEntityIds,
+  // added the moment it was first found, see _scanVoteNudgeCandidates'
+  // own comment), so the *next* vote after this one gets the same
+  // instant treatment too, not just this one time.
+  //
+  // _voteNudgePrefetched is only ever null here because an earlier scan
+  // (the initial one, or a prior call to this same method) already
+  // looked and found nothing else, never because nothing's been checked
+  // yet -- a candidate only ever gets shown at all once that same scan
+  // has already run (see _buildUpdatesEmptyState). So null means "there
+  // genuinely isn't a next one", not "unknown" -- no rescan, no spinner,
+  // the whole section just hides, direct user feedback: showing a loader
+  // for an answer this already had was pure theater.
+  //
+  // Trusted as-is, no re-verify round trip before showing it -- tried
+  // that first, direct user feedback: a vote's own real propagation back
+  // through community-votes (it's processed via a GitHub Action) takes
+  // real minutes, nowhere near fast enough for a re-check run moments
+  // after voting to ever catch anything useful; it only added a pointless
+  // round trip in the one case (an identical sibling device) this file
+  // actually needs instant handling for. That case is instead prevented
+  // from ever being prefetched in the first place, by
+  // _scanVoteNudgeCandidates' own local, instant device-identity dedup
+  // (_voteNudgeSeenJumps) -- no vote, no propagation, no round trip
+  // needed to tell two identical devices apart from one already shown.
+  // Re-finds the live .vote-nudge-body fresh from this._contentEl rather
+  // than taking one as an argument -- confirmed live, 2026-11-24: voting
+  // from the full report dialog (_openReportDialog, which can stay open
+  // for as long as filling in a reason takes) left the nudge showing its
+  // old candidate, since a background refresh in the meantime (any
+  // _renderContent() rebuild, e.g. a routine _updates refresh) replaces
+  // the whole Updates tab's DOM, detaching whatever container a caller
+  // captured earlier. Bails out quietly if the Updates tab isn't even
+  // showing, or that refresh already removed the section on its own.
+  _advanceVoteNudge(tr) {
+    if (this._tab !== "updates") return;
+    const container = this._contentEl?.querySelector(".vote-nudge-body");
+    if (!container) return;
+    if (_voteNudgePrefetched) {
+      const { entry, counts } = _voteNudgePrefetched;
+      _voteNudgePrefetched = null;
+      _voteNudgeOutcome = { type: "candidate", entry, counts };
+      this._renderVoteNudgeCandidate(container, tr, entry, counts);
+      this._scanVoteNudgeCandidates(1).then((found) => {
+        if (this._tab !== "updates") return;
+        _voteNudgePrefetched = found[0] || null;
+      });
+      return;
+    }
+    _voteNudgeOutcome = { type: "none" };
+    container.closest(".vote-nudge-section")?.remove();
+  }
+
+  // Linked branch: one qualifying History entry, never a carousel/queue --
+  // deliberately: paging through several without having actually
+  // experienced each one would dilute the trust signal the whole
+  // community-verdict system leans on. The row is the exact same
+  // _buildListRow/ha-card shape a real History entry already uses
+  // (including its own click-to-dialog), not a hand-rolled lookalike.
+  // "Mark as healthy" votes immediately, same single-click weight
+  // _buildVoteControls' own healthyBtn already has (no extra fields a
+  // healthy vote could even use); on success _advanceVoteNudge takes
+  // over (see its own docstring), promoting an already-prefetched next
+  // candidate instantly whenever one's ready, no gap. "Report as
+  // problematic" instead opens _openReportDialog, landing directly on
+  // the real reason/notes/link form -- a useful vote needs that reason,
+  // so this section never submits one on its own without it;
+  // _advanceVoteNudge runs there too, once the report itself actually
+  // succeeds.
+  // Shared by every "submit a vote" call site (the vote-nudge card's own
+  // healthy button, _buildVoteControls' healthy button, and
+  // _buildProblematicForm's submit button), which each used to repeat this
+  // exact try/catch by hand -- an earlier, single submitVote helper
+  // covering (at least) two of these was lost somewhere along the way.
+  // Found by /simplify. Raises on failure, same as before: callers each
+  // decide their own post-success behavior (a toast, an onVoted/onSubmitted
+  // callback), only the request + error-toast is shared here.
+  async _submitVote(payload) {
+    try {
+      return await this._hass.callWS({ type: "update_manager/vote", ...payload });
+    } catch (err) {
+      this._showToast(describeLoadError(err));
+      throw err;
+    }
+  }
+
+  _renderVoteNudgeCandidate(container, tr, entry, counts) {
+    container.innerHTML = "";
+
+    const card = document.createElement("ha-card");
+    card.outlined = true;
+    const list = document.createElement("ha-list-base");
+    list.appendChild(
+      this._buildListRow(
+        entry.entity_id,
+        formatVersionJump(entry.from_version, entry.to_version, entry.from_version_real, entry.to_version_real),
+        () => this._openDetailDialog(entry.entity_id, entry)
+      )
+    );
+    card.appendChild(list);
+
+    // Part of this same card, right under the row it's about -- not a
+    // free-floating pair of buttons below it. Icon-only (verdictIcon(),
+    // the exact same healthy/problematic pairing the read-only verdict
+    // badge elsewhere on this tab already uses), labeled with the real
+    // existing vote count for each side instead of a text label -- a real
+    // label ("Mark as healthy"/"Report as problematic") made these far
+    // too big for a secondary, compact nudge, and this data (result.verdict,
+    // from the same verdict_for_version call that already found this
+    // candidate) was otherwise being thrown away. aria-label (the full
+    // sentence, reusing community_verdict_healthy/problematic -- not just
+    // the visible count) carries the accessible name/native tooltip.
+    const actions = document.createElement("div");
+    actions.className = "vote-nudge-actions";
+    card.appendChild(actions);
+    container.appendChild(card);
+
+    const healthyBtn = document.createElement("ha-progress-button");
+    healthyBtn.appearance = "filled";
+    healthyBtn.size = "s";
+    healthyBtn.iconPath = verdictIcon(false);
+    // Zero stays icon-only (centered, no "0" reading like an error) --
+    // only a real count earns a visible label.
+    if (counts.healthy_count > 0) healthyBtn.label = String(counts.healthy_count);
+    healthyBtn.setAttribute("aria-label", tr.community_verdict_healthy(counts.healthy_count));
+    healthyBtn.addEventListener("click", () =>
+      _runProgressAction(healthyBtn, async () => {
+        const result = await this._submitVote({ entity_id: entry.entity_id, version: entry.to_version, verdict: "healthy" });
+        this._showToast(tr.community_vote_confirmed_healthy(result.updated, result.own_repo_healthy_vote));
+        // 2000ms, matching ha-progress-button's own real built-in
+        // success-checkmark window (verified against its real source), so
+        // the next candidate (_advanceVoteNudge, promoted instantly from
+        // the already-prefetched one, no spinner) doesn't replace this
+        // one out from under that checkmark before the user actually
+        // sees it.
+        setTimeout(() => this._advanceVoteNudge(tr), 2000);
+      })
+    );
+    actions.appendChild(healthyBtn);
+
+    const reportBtn = document.createElement("ha-button");
+    reportBtn.appearance = "filled";
+    reportBtn.size = "s";
+    // Zero stays icon-only (centered, no "0" reading like an error) --
+    // only a real count earns a visible label. Set before the icon below
+    // (appended after, not wiped by it) -- see that append's own comment.
+    if (counts.problematic_count > 0) reportBtn.textContent = String(counts.problematic_count);
+    reportBtn.setAttribute("aria-label", tr.community_verdict_problematic(counts.problematic_count));
+    const reportIcon = document.createElement("ha-svg-icon");
+    reportIcon.slot = "start";
+    reportIcon.path = verdictIcon(true);
+    // ha-button only auto-sizes a slotted start icon at size="xs", not
+    // "s" (confirmed against its real source), unlike ha-progress-button
+    // (healthyBtn above), which forces that same 16px at "s" too, but only
+    // inside its own shadow root.
+    reportIcon.style.setProperty("--mdc-icon-size", "16px");
+    reportBtn.appendChild(reportIcon);
+    reportBtn.addEventListener("click", () =>
+      this._openReportDialog(entry.entity_id, entry, () => this._advanceVoteNudge(tr))
+    );
+    actions.appendChild(reportBtn);
+
+    // A plain, low-emphasis way out for whoever genuinely has no opinion
+    // on this specific jump, distinct from the two vote buttons above it
+    // -- its own full-width row underneath, not squeezed into .vote-
+    // nudge-actions' own flex pair. Never votes anything, just moves on.
+    const skipBtn = document.createElement("ha-button");
+    skipBtn.appearance = "plain";
+    skipBtn.size = "s";
+    skipBtn.className = "vote-nudge-skip";
+    skipBtn.textContent = tr.vote_nudge_skip;
+    skipBtn.addEventListener("click", () => this._advanceVoteNudge(tr));
+    card.appendChild(skipBtn);
   }
 
   // Own card per entry, not one shared list (changed 2026-07-21, direct
@@ -4675,12 +5894,10 @@ class UpdateManagerPanel extends HTMLElement {
   _buildHistoryList() {
     const tr = this._tr;
     if (!this._installLog.length) {
-      // Same buildEmptyStateCard the Updates tab's own empty state uses
-      // (which already matches ha-config-section-updates.ts's real source
-      // exactly) -- direct user feedback, 2026-07-27: a bare, cardless line
-      // of text here read as inconsistent with both that tab and with
-      // every other History entry on this same tab, which is always its
-      // own ha-card.
+      // buildEmptyStateCard matches ha-config-section-updates.ts's real
+      // source exactly -- direct user feedback, 2026-07-27: a bare,
+      // cardless line of text here read as inconsistent with every other
+      // History entry on this same tab, which is always its own ha-card.
       return buildEmptyStateCard(tr.history_empty);
     }
 
@@ -4700,10 +5917,9 @@ class UpdateManagerPanel extends HTMLElement {
         // information within a single day). Every other section's own
         // heading already places it roughly in time, so repeating that in
         // every single row under it was redundant. Direct user feedback.
+        const versionJump = formatVersionJump(entry.from_version, entry.to_version, entry.from_version_real, entry.to_version_real);
         const supporting =
-          section.key === "today"
-            ? `${entry.from_version} → ${entry.to_version} ⋅ ${relativeTime(tr, entry.installed_at)}`
-            : `${entry.from_version} → ${entry.to_version}`;
+          section.key === "today" ? `${versionJump} ⋅ ${relativeTime(tr, entry.installed_at)}` : versionJump;
         // Same download-icon pill _buildListRow already renders for the
         // Updates tab's own auto-install countdown (see timerBadge),
         // reused here, not a new mechanism, so this list shows the same
@@ -4846,9 +6062,20 @@ class UpdateManagerPanel extends HTMLElement {
       applyLiveVerdict,
     }
   ) {
+    // The specific entity_id isTierWaiting is actually waiting on (or
+    // null for the tier gate's own rare "nothing currently blocks it, by
+    // this exact snapshot" case, see rollout_manager.py's own
+    // tier_blocked_entity_ids) -- derived here rather than passed in,
+    // isTierWaiting/entityId/this._tierWaiting already say the same thing.
+    const tierBlockingEntityId = isTierWaiting ? this._tierWaiting.get(entityId) : null;
     const wrap = document.createElement("div");
     wrap.className = "timeline";
-    const size = tr[`size_${u.version_size}_short`] || u.version_size;
+    // Prefers the real-firmware-version classification over the raw-integer
+    // one whenever it's known (see coordinator.py's own version_size_real):
+    // a genuine "x.y.z" comparison is more accurate than two incomparable
+    // raw OTA integers, which almost always fall back to "large" anyway.
+    const versionSize = u.version_size_real ?? u.version_size;
+    const size = tr[`size_${versionSize}_short`] || versionSize;
     const autoInstallProjected = projectedAutoInstallTime(u, this._settings);
 
     const steps = [];
@@ -4931,22 +6158,69 @@ class UpdateManagerPanel extends HTMLElement {
     // Same icon+text pairing the community verdict pill/badge already uses
     // everywhere else in this panel (verdictIcon/verdictBadge, the Updates
     // list row's own trailing badge, the standalone Community section's
-    // own buildVerdictLineRow) -- direct user feedback, 2026-08-14: the
+    // own buildVerdictLineRow). Direct user feedback, 2026-08-14: the
     // timeline's own community detail line showed the exact same fact as
     // plain text only, with no icon at all, breaking the visual link a
     // user would otherwise recognize from that badge. --mdc-icon-size
     // (18px), same as .dialog-community-verdict-line's own real icon
-    // size -- .step-detail's own smaller font-size/color still applies
+    // size, .step-detail's own smaller font-size/color still applies
     // here (this stays a .step-detail at heart), only icon+gap is added.
-    const addDetailWithIcon = (content, iconPath, text) => {
+    // The text itself lives in its own .step-detail-icon-content wrapper,
+    // not directly in this flex row, so a caller can append further block
+    // content (addCommunityDetail's own buildReasonList) right after the
+    // text and have it stack naturally underneath, left-aligned with that
+    // text, direct user feedback, 2026-11-29: a sibling element appended
+    // to `content` instead needed its own margin hand-tuned to match this
+    // icon's width, fragile and wrong the one time that width changed.
+    // Returns the wrapper, not `detail` itself, exactly for that reason.
+    // variant (optional, "healthy"/"problematic"): tints the icon itself
+    // with the exact same success/warning tokens verdictBadge's own row
+    // pill already uses (see .verdict-icon-healthy/-problematic below),
+    // direct user feedback, 2026-11-29: shape alone (alert vs. thumb-up)
+    // still read as unrelated to that colored badge, color is what
+    // actually ties the two together at a glance.
+    const addDetailWithIcon = (content, iconPath, text, variant = null) => {
       const detail = document.createElement("div");
       detail.className = "step-detail step-detail-icon";
       const icon = document.createElement("ha-svg-icon");
       icon.path = iconPath;
+      if (variant) icon.classList.add(`verdict-icon-${variant}`);
       detail.appendChild(icon);
+      const wrapper = document.createElement("div");
+      wrapper.className = "step-detail-icon-content";
+      const span = document.createElement("span");
+      span.textContent = text;
+      wrapper.appendChild(span);
+      detail.appendChild(wrapper);
+      content.appendChild(detail);
+      return wrapper;
+    };
+    // Trailing (not leading, unlike addDetailWithIcon above) xs info
+    // button, opening a modal with the AI safety check's own real reason
+    // text. Direct user feedback, 2026-11-26: a real "passed" verdict
+    // looked questionable against the actual release notes, and a real
+    // "failed" one gave no clue what had actually gone wrong (a real
+    // provider outage, in that case). Both cases only ever called when
+    // a reason actually exists (see this method's own aiCheckText/
+    // ai_check_reason branch), not a general-purpose helper.
+    // retryAction, when given (only for a "failed" result still worth
+    // retrying, see this method's own "failed" branch below), is threaded
+    // straight through to the modal itself -- direct user feedback,
+    // 2026-12-03: "Try again" belongs right in this same reason dialog,
+    // the one place that already shows the raw provider error worth
+    // retrying for, not off on its own elsewhere in the page.
+    const addDetailWithInfoButton = (content, text, reason, retryAction) => {
+      const detail = document.createElement("div");
+      detail.className = "step-detail step-detail-icon";
       const span = document.createElement("span");
       span.textContent = text;
       detail.appendChild(span);
+      const infoBtn = document.createElement("ha-icon-button");
+      infoBtn.path = ICON_INFO;
+      infoBtn.label = tr.ai_safety_check_reason_button_label;
+      infoBtn.className = "step-detail-info-button";
+      infoBtn.addEventListener("click", () => this._openAiCheckReasonModal(tr, reason, retryAction));
+      detail.appendChild(infoBtn);
       content.appendChild(detail);
     };
     // Same construction (ha-progress-button) every action button in this
@@ -5043,6 +6317,15 @@ class UpdateManagerPanel extends HTMLElement {
     // element, they simply take turns occupying the same spot -- view mode
     // shows the confirmed record, edit mode shows the draft, never both.
     let myReasonEl = null;
+    // Returns the problematic line's own wrapper (or null, e.g. nobody's
+    // voted problematic at all), so each call site can hand it straight to
+    // addReportControls below instead of sharing one mutable variable
+    // across every step this method builds, direct user feedback,
+    // 2026-11-29: the AI-cancelled step's own addReportControls call never
+    // calls this function for its own step at all, so a shared variable
+    // here would still be holding Step 1/Ready's own leftover wrapper from
+    // earlier in this same method, a real risk of appending that step's
+    // form into a different, wrong step entirely.
     const addCommunityDetail = (step) => {
       const plan = communityDetailPlan(
         tr,
@@ -5053,25 +6336,47 @@ class UpdateManagerPanel extends HTMLElement {
         effectiveTrustedVotersMatched,
         communityProblematicReasons
       );
+      let problematicWrapper = null;
       for (const line of plan.lines) {
-        addDetailWithIcon(step, line.icon, line.text);
+        // A trailing colon, not the translation's own period, whenever a
+        // bulleted breakdown actually follows right below this line (see
+        // buildReasonList's own <ul> further down). Direct user feedback,
+        // 2026-11-29: a flat period read as two
+        // unrelated facts stacked on top of each other, not one sentence
+        // introducing its own detail. Never touches the healthy direction
+        // (never followed by a reason list) or a problematic line with
+        // nothing to list below it (no myReason, nobody else's reason
+        // known either): that one stays a plain, self-contained sentence.
+        const hasReasonList = line.direction === "problematic" && (plan.myReason || plan.reasons.length > 0);
+        const wrapper = addDetailWithIcon(step, line.icon, hasReasonList ? line.text.replace(/\.$/, ":") : line.text, line.direction);
+        if (line.direction === "problematic") problematicWrapper = wrapper;
         if (line.direction !== "problematic") continue;
-        // Your own reason (only when you voted problematic and gave one),
-        // right under the merged verdict line -- same "attached to your
-        // own vote, not buried unattributed in the generic list" reasoning
-        // _buildCommunitySection already used for this.
+        if (!hasReasonList) continue;
+        // One real <ul>, yours first (same "attached to your own vote, not
+        // buried unattributed in the generic list" reasoning
+        // _buildCommunitySection already used for this), then everyone
+        // else's, no separate "Reported reasons" heading in between.
+        // Direct user feedback, 2026-11-29: the colon-ended sentence right
+        // above already introduces this exact list. Appended into the
+        // sentence's own wrapper, not as a separate sibling of it, so it
+        // lines up under the sentence text by construction (same flex
+        // column), not via a margin guessed to match the icon's width.
+        const list = buildReasonList(tr, plan.reasons);
         if (plan.myReason) {
-          myReasonEl = buildReasonItem(tr, plan.myReason);
-          step.appendChild(myReasonEl);
+          myReasonEl = document.createElement("li");
+          myReasonEl.textContent = reasonLineText(tr, plan.myReason, false);
+          appendReasonLink(myReasonEl, plan.myReason);
+          list.insertBefore(myReasonEl, list.firstChild);
         }
-        if (plan.reasons.length) {
-          addDetail(step, tr.community_problematic_reasons_heading);
-          for (const { reason, trusted } of plan.reasons) {
-            step.appendChild(buildReasonItem(tr, reason, { trusted }));
-          }
-          if (plan.hiddenCount > 0) addDetail(step, tr.community_problematic_reasons_more(plan.hiddenCount));
+        wrapper.appendChild(list);
+        if (plan.hiddenCount > 0) {
+          const more = document.createElement("p");
+          more.className = "hint";
+          more.textContent = tr.community_problematic_reasons_more(plan.hiddenCount);
+          wrapper.appendChild(more);
         }
       }
+      return problematicWrapper;
     };
 
     // The report/update-report action itself, moved here from the old
@@ -5094,8 +6399,25 @@ class UpdateManagerPanel extends HTMLElement {
     // rebuild instead of _buildCommunitySection's own in-place re-render,
     // since this step's own DOM has no persistent handle back to itself
     // the way that section's closure does.
-    const addReportControls = (step) => {
+    // aiPrefillReason (optional): a draft reason to open the form with when
+    // nothing's been voted yet, used by the auto_install_cancelled branch
+    // below to carry the AI safety check's own reasoning straight into the
+    // notes field, direct user feedback, 2026-11-29: that reasoning already
+    // identified a likely problem, retyping it by hand into the same form
+    // right next to it added nothing. Never overrides a real, already-cast
+    // communityMyReason, that's still your own prior report, not a draft.
+    // wrapperEl (optional): addCommunityDetail's own returned problematic-
+    // line wrapper for this exact step, when it has one. Appending there
+    // instead of straight into `step` lines this button (and its form) up
+    // under the verdict sentence's own text, not its icon, direct user
+    // feedback, 2026-11-29: a sibling of that icon+text row sat flush
+    // with the icon instead. Falls back to `step` itself when there's no
+    // such line to attach to (nobody's voted problematic at all yet, or
+    // this call site never had one to begin with, e.g. the AI-cancelled
+    // step's own plain, icon-less detail line).
+    const addReportControls = (step, aiPrefillReason = null, wrapperEl = null) => {
       if (!communityIdentifiable) return;
+      const target = wrapperEl || step;
       // dialog-vote, same class _buildCommunitySection's own controlsContainer
       // uses -- found by review, 2026-08-19: without it, none of that
       // class's own field spacing (ha-form's own margin-top once it isn't
@@ -5103,9 +6425,10 @@ class UpdateManagerPanel extends HTMLElement {
       // in Journey B.
       const formWrap = document.createElement("div");
       formWrap.className = "dialog-vote";
-      step.appendChild(formWrap);
+      target.appendChild(formWrap);
       this._buildVoteControls(
-        formWrap, tr, entityId, u.latest_version, false, communityMyVerdict, communityMyReason,
+        formWrap, tr, entityId, u.latest_version, false, communityMyVerdict,
+        communityMyReason || (aiPrefillReason ? { reason_category: "", notes: aiPrefillReason, link: "" } : null),
         (verdict, reason) => {
           applyLiveVerdict({
             ...optimisticVoteCounts(
@@ -5122,8 +6445,9 @@ class UpdateManagerPanel extends HTMLElement {
             identifiable: true,
           });
         },
-        getActionsRow(step),
-        myReasonEl
+        getActionsRow(target),
+        myReasonEl,
+        aiPrefillReason ? tr.community_report_toggle_ai_reason : null
       );
     };
 
@@ -5141,9 +6465,25 @@ class UpdateManagerPanel extends HTMLElement {
       addDetail(step, tr.community_other_jumps_heading);
       for (const jump of communityOtherJumps) {
         const badge = verdictBadge(tr, jump);
-        if (badge) addDetailWithIcon(step, badge.icon, tr.community_other_jump_line(jump.from_version, badge.title));
+        if (badge) addDetailWithIcon(step, badge.icon, tr.community_other_jump_line(jump.from_version, badge.title), badge.variant);
       }
     };
+
+    // True once the AI safety check itself cancelled auto-install, as
+    // opposed to a plain manual Cancel, which never carries a reason (see
+    // install_manager.py's own async_cancel).
+    const aiCancelledAutoInstall = u.auto_install_cancelled && !!u.auto_install_cancel_reason;
+    // The report controls below move to that step instead of Step 1/Ready
+    // only while nothing's been voted yet (see its own comment further
+    // down), direct user feedback, 2026-11-29: the AI already surfaced a
+    // likely problem, the obvious next action ("report this as a known
+    // issue") belongs right next to its own reasoning, not on a separate
+    // step with a blank form. Once a problematic vote already exists,
+    // "Update your report" stays put on Step 1/Ready instead, direct user
+    // feedback, 2026-11-29: that's also where the vote tally itself
+    // (addCommunityDetail) lives, revising an existing report belongs next
+    // to the counts it affects, not detached onto the cancellation step.
+    const moveReportControlsToCancelStep = aiCancelledAutoInstall && communityMyVerdict !== "problematic";
 
     if (mergeAvailableAndReady) {
       // tr.group_ready, not dialog_timeline_update_available -- the more
@@ -5151,10 +6491,10 @@ class UpdateManagerPanel extends HTMLElement {
       // Announcement already being folded into this step silently rather
       // than getting a combined title of its own.
       const step = addStep("var(--success-color)", ICON_CHECK_CIRCLE, tr.group_ready, absoluteWhen(tr, u.available_since, this._hass));
-      addDetail(step, `${u.installed_version} → ${u.latest_version} (${size})`);
-      addCommunityDetail(step);
+      addDetail(step, `${formatVersionJump(u.installed_version, u.latest_version, u.installed_version_real, u.latest_version_real)} [${size}]`);
+      const problematicWrapper = addCommunityDetail(step);
       addOtherJumpsDetail(step);
-      addReportControls(step);
+      if (!moveReportControlsToCancelStep) addReportControls(step, null, problematicWrapper);
     } else {
       // Step 1: Update available. Fixed icon (ICON_UPDATE) regardless of
       // waiting/done -- direct user feedback, 2026-08-12: no two steps
@@ -5177,7 +6517,7 @@ class UpdateManagerPanel extends HTMLElement {
         tr.dialog_timeline_update_available,
         absoluteWhen(tr, u.available_since, this._hass)
       );
-      addDetail(step1, `${u.installed_version} → ${u.latest_version} (${size})`);
+      addDetail(step1, `${formatVersionJump(u.installed_version, u.latest_version, u.installed_version_real, u.latest_version_real)} [${size}]`);
       // Moved here from each individual status branch below (skipped/
       // waiting/ready/postponed each used to carry their own copy).
       // Direct user feedback, 2026-11-02: this is about the version jump
@@ -5185,9 +6525,9 @@ class UpdateManagerPanel extends HTMLElement {
       // whatever status this entity currently happens to be in, and Step 1
       // is the one step that always renders regardless of status, so one
       // copy here covers every case instead of four duplicated ones.
-      addCommunityDetail(step1);
+      const problematicWrapper1 = addCommunityDetail(step1);
       addOtherJumpsDetail(step1);
-      addReportControls(step1);
+      if (!moveReportControlsToCancelStep) addReportControls(step1, null, problematicWrapper1);
 
       // Step 2: Ready to update (absorbs Announcement as an annotation).
       // Fixed icon (ICON_CHECK_CIRCLE) regardless of upcoming/done, same
@@ -5406,6 +6746,63 @@ class UpdateManagerPanel extends HTMLElement {
             absoluteWhen(tr, u.pending_install.execute_at, this._hass),
             { notEnabled: !done }
           );
+          // AI safety check outcome (direct user feedback, 2026-11-26):
+          // only ever set once a real PendingAnnouncement exists (the
+          // check only runs after EVENT_ANNOUNCED fires, see
+          // install_manager.py's own _fire_announced), so this is the one
+          // branch it can show up in. "passed"/"failed" don't remove the
+          // step itself, the install still proceeds as scheduled either
+          // way, unlike the "blocked" outcome (see the new step below,
+          // where pending_install has already been cleared instead).
+          // "failed" also has its own info button, same as "passed"
+          // (direct user feedback, 2026-11-26: a real provider outage
+          // left no way to tell what actually went wrong), *except* for
+          // the two known, standard failure reasons (no release notes /
+          // couldn't fetch them): direct user feedback, 2026-11-27, those
+          // can just say what happened directly, right in the timeline,
+          // no tap needed. ai_check_reason_code picks which (see
+          // websocket_api.py's own comment); None means the generic
+          // fallback label + info button, same as before.
+          if (u.ai_check_result === "passed") {
+            // ai_check_notable (direct user feedback, 2026-11-27): the
+            // AI's own call on whether its reason actually adds anything
+            // beyond this generic label, not just whether reason happens
+            // to be set (it's always set, see ai_safety_check.py's own
+            // AiSafetyCheckResult comment, kept for the debug log either
+            // way).
+            if (u.ai_check_reason && u.ai_check_notable) {
+              addDetailWithInfoButton(step, tr.dialog_timeline_ai_check_passed, u.ai_check_reason);
+            } else {
+              addDetail(step, tr.dialog_timeline_ai_check_passed);
+            }
+          } else if (u.ai_check_result === "failed") {
+            const standardText =
+              u.ai_check_reason_code === "no_release_notes"
+                ? tr.dialog_timeline_ai_check_failed_no_release_notes
+                : u.ai_check_reason_code === "fetch_error"
+                  ? tr.dialog_timeline_ai_check_failed_fetch_error
+                  : null;
+            if (standardText) {
+              addDetail(step, standardText);
+            } else if (u.ai_check_reason) {
+              // !done: same "nothing left to affect once past the
+              // scheduling stage" gate the Cancel action right below
+              // already uses for this exact step.
+              const retryAction = !done
+                ? async () => {
+                    await this._hass.callWS({
+                      type: "update_manager/retry_ai_check",
+                      entity_id: entityId,
+                      to_version: u.pending_install.to_version,
+                    });
+                    await this._afterDialogAction(entityId);
+                  }
+                : null;
+              addDetailWithInfoButton(step, tr.dialog_timeline_ai_check_failed, u.ai_check_reason, retryAction);
+            } else {
+              addDetail(step, tr.dialog_timeline_ai_check_failed);
+            }
+          }
           if (!done) {
             addAction(step, tr.cancel_auto_install, async () => {
               await this._hass.callWS({
@@ -5438,6 +6835,31 @@ class UpdateManagerPanel extends HTMLElement {
           await this._afterDialogAction(entityId);
         });
       }
+    } else if (u.auto_install_cancelled) {
+      // New (direct user feedback, 2026-11-26): the branch above only ever
+      // triggers while pending_install/autoInstallProjected are truthy,
+      // and both are cleared/suppressed the moment a cancellation happens
+      // (install_manager.py's own async_cancel; projectedAutoInstallTime's
+      // own auto_install_cancelled check), so without this, Auto-install
+      // simply vanished with no trace once cancelled, for a plain manual
+      // Cancel click same as an AI-driven one. Reason-less for a manual
+      // cancel (install_manager.py never passes one for that path), a
+      // short explanation for an AI-driven one.
+      const step = addStep(null, ICON_AUTO_DOWNLOAD, tr.dialog_timeline_auto_install, null, { notEnabled: true });
+      addDetail(
+        step,
+        u.auto_install_cancel_reason
+          ? tr.dialog_timeline_cancelled_reason(u.auto_install_cancel_reason)
+          : tr.dialog_timeline_cancelled
+      );
+      // Report controls land here instead of Step 1/Ready above (see
+      // moveReportControlsToCancelStep's own comment) only while nothing's
+      // been voted yet, opened straight into a draft with the AI's own
+      // reasoning already in the notes field. An already-cast problematic
+      // vote, same as a plain manual cancel with no reasoning to hand off,
+      // keeps its report controls ("Update your report") on Step 1/Ready,
+      // unchanged, right next to the vote tally it would be revising.
+      if (moveReportControlsToCancelStep) addReportControls(step, u.auto_install_cancel_reason);
     }
 
     // Step 4: Installing -- only while genuinely blocked by the Zigbee
@@ -5446,10 +6868,7 @@ class UpdateManagerPanel extends HTMLElement {
     // Auto-install (its own timer firing into a blocked gate).
     if (isQueuedInRollout || isTierWaiting) {
       const step = addStep("var(--primary-color)", ICON_CLOCK_OUTLINE, tr.installing_section_title);
-      addDetail(
-        step,
-        isQueuedInRollout ? tr.rollout_queue_waiting(friendlyEntityName(this._hass, rolloutStatus.waitingForEntityId)) : tr.tier_waiting_text
-      );
+      addDetail(step, this._describeWaitingFor(tr, entityId, isQueuedInRollout, rolloutStatus, tierBlockingEntityId));
       addAction(step, tr.cancel_auto_install, async () => {
         await this._hass.callWS({ type: "update_manager/cancel_queued", entity_id: entityId });
         await this._afterDialogAction(entityId);
@@ -5491,7 +6910,10 @@ class UpdateManagerPanel extends HTMLElement {
   // stateBadgeEl/statusBadgeEl fully configured (logo/classList, or
   // textContent/type/click-listener) before calling this, since that part
   // genuinely differs between the two.
-  _buildDialogHeaderShell(body, stateBadgeEl, nameText, statusBadgeEl) {
+  // identityEl (optional, only the real-entity branch below ever builds
+  // one): sits between the name and the status badge, see
+  // _buildDeviceIdentityLine's own top comment for what it shows and why.
+  _buildDialogHeaderShell(body, stateBadgeEl, nameText, statusBadgeEl, identityEl = null) {
     const header = document.createElement("div");
     header.className = "dialog-header";
     header.appendChild(stateBadgeEl);
@@ -5501,6 +6923,7 @@ class UpdateManagerPanel extends HTMLElement {
     nameEl.className = "dialog-header-name";
     nameEl.textContent = nameText;
     info.appendChild(nameEl);
+    if (identityEl) info.appendChild(identityEl);
     info.appendChild(statusBadgeEl);
     header.appendChild(info);
     body.appendChild(header);
@@ -5539,17 +6962,36 @@ class UpdateManagerPanel extends HTMLElement {
     // fires for that, only a real close does).
     this._saveDialogScrollPosition();
     const dialogScrollKey = this._dialogScrollKey(entityId, historyEntry);
+    const hasRememberedScroll = this._dialogScrollPositions.has(dialogScrollKey);
     const restoreScrollTop = this._dialogScrollPositions.get(dialogScrollKey) || 0;
+    // Set below, inside the entries.forEach loop that builds the embedded
+    // History section, to whichever card defaultExpandIndex actually
+    // matched, used at this method's own scroll-restore point further
+    // down, see that comment for why.
+    let defaultExpandedCardEl = null;
     // Tracks which entity the dialog is currently showing -- lets an
     // in-flight release-notes fetch (see below) recognize itself as stale
     // if the dialog closes or gets reopened for a different entity before
     // it resolves.
     this._dialogEntityId = entityId;
     this._dialogHistoryEntry = historyEntry;
+    // Bumped on every single call to this method, including a same-entity
+    // reopen -- found live, 2026-12-02: _resolveDeviceIdentity/
+    // _resolveSpookBlueprintInfo below both reopen this exact dialog for
+    // this exact entityId once their own backend call resolves (the only
+    // way either has to patch a brand-new header/menu item in), and the
+    // entityId-only check above never caught that a newer render for the
+    // *same* entity had since replaced this one's own body/loader/
+    // releaseNotesAnchor elements out from under it -- the still-in-flight
+    // release-notes fetch then kept writing into a detached tree once it
+    // finally resolved, invisible, while the spinner the user actually saw
+    // (the newer render's own) never got removed by anything.
+    this._dialogRenderGeneration = (this._dialogRenderGeneration || 0) + 1;
+    const myRenderGeneration = this._dialogRenderGeneration;
     // Shared by every async fetch this method kicks off (release notes,
     // verdict_for_version, github_link_status) instead of each repeating
-    // the same `this._dialogEntityId !== entityId` check inline.
-    const isDialogStale = () => this._dialogEntityId !== entityId;
+    // the same staleness check inline.
+    const isDialogStale = () => this._dialogEntityId !== entityId || this._dialogRenderGeneration !== myRenderGeneration;
     // Live-updated by _updateDialogProgress (see set hass) as real
     // state_changed pushes stream in, exactly like more-info-update.ts's
     // own reactive stateObj -- not something this one-shot render call
@@ -5591,10 +7033,19 @@ class UpdateManagerPanel extends HTMLElement {
     const state = entityState(this._hass, entityId);
     const u = this._updates.find((x) => x.entity_id === entityId);
     // Named once, used at both spots that gate the pending-update block
-    // (body content and its own action buttons) -- opened for one specific
-    // History entry means the user wants that one past install, not also
-    // the entity's unrelated current pending update dragged in above it.
-    const showPendingUpdate = u && !historyEntry;
+    // (body content and its own action buttons). Simplified, direct user
+    // feedback, 2026-11-25: this used to also require !historyEntry,
+    // hiding this section whenever the dialog was opened for one specific
+    // History entry, even when the entity also genuinely had a current,
+    // unrelated pending update. Two different things to decide ("which
+    // History card auto-expands" vs. "is there a pending update to show
+    // at all") tangled into one flag. The embedded History section below
+    // already auto-expands the right card on its own (defaultExpandIndex,
+    // matched by historyEntry), independent of this, so dropping
+    // !historyEntry here just means the dialog always looks the same
+    // regardless of which row was clicked to open it, same as the
+    // Updates tab's own row always would.
+    const showPendingUpdate = !!u;
 
     // Hoisted up here from right above the History section further down:
     // this used to be computed twice, once there for the History list and
@@ -5619,6 +7070,70 @@ class UpdateManagerPanel extends HTMLElement {
     // already relied on before this was hoisted up to share with it.
     const releaseUrlForRepo = u ? u.release_url : entries[0] && entries[0].release_url;
     const repoLinks = _repoMenuLinks(this._hass, entityId, releaseUrlForRepo);
+    // about's own destination is fixed and never depends on the backend
+    // call below, so it's set the moment the cheap, synchronous
+    // _looksLikeSpookEntity check alone says yes. The menu then always
+    // renders with at least this one item for a genuine Spook blueprint
+    // entity, even before (or if) the backend call below ever resolves.
+    // Previously waited on spookInfo too, same as repository/automations
+    // still do: confirmed live, 2026-11-08, that left the whole menu
+    // (About included) simply missing whenever that call failed (the
+    // backend not yet deployed/restarted, say), worse than showing one
+    // useful item with nothing to patch in yet.
+    if (_looksLikeSpookEntity(this._hass, entityId)) repoLinks.about = "https://spook.boo/blueprint/#updates";
+    // repository/automations genuinely do need the backend (the real
+    // source address/live count), so these still only show up once that
+    // resolves. Neither configuration/repository/issues above found
+    // anything for one of these either, so the menu wouldn't otherwise
+    // render at all without about's own synchronous fallback above. No
+    // menu existing yet for this entity means there's nothing to patch in
+    // place once this resolves (unlike marketplaceInfo below, which only
+    // ever touches an already-open menu), reopening is the simplest way
+    // to show it up without a second, parallel "build the menu" path just
+    // for this one case.
+    const spookInfo = _resolveSpookBlueprintInfo(this._hass, entityId, () => {
+      if (isDialogStale()) return;
+      this._openDetailDialog(entityId, historyEntry, communityOverride);
+    });
+    if (spookInfo) {
+      if (spookInfo.source_url) repoLinks.repository = spookInfo.source_url;
+      // A filtered dashboard with nothing to show isn't useful, the
+      // native Blueprints page instead, search-prefilled with this
+      // blueprint's own name (confirmed live, the same friendly_name
+      // Spook itself sets, see this entity's own entity_picture comment
+      // above) so this still lands on roughly just this one, not an
+      // unrelated full list.
+      const blueprintState = entityState(this._hass, entityId);
+      const blueprintName = blueprintState && blueprintState.attributes.friendly_name;
+      // Two genuinely different destinations depending on count, so this
+      // gets its own label and icon either way rather than reusing one
+      // generic "Automations"/robot icon for both, landing on the
+      // Blueprints page itself (see above) read as wrong under that same
+      // label.
+      if (spookInfo.count > 0) {
+        repoLinks.automations = spookInfo.list_url;
+        const isScript = spookInfo.blueprint_domain === "script";
+        repoLinks.automationsLabel = isScript ? tr.dialog_menu_scripts_count(spookInfo.count) : tr.dialog_menu_automations_count(spookInfo.count);
+        // Same icons HA's own config-sections.ts uses for these two real
+        // tabs (mdiRobot/mdiScriptText), confirmed against its real
+        // source, not a close-enough guess.
+        repoLinks.automationsIcon = isScript ? "mdi:script-text" : "mdi:robot";
+      } else {
+        repoLinks.automations = `/config/blueprint/dashboard?search=${encodeURIComponent(blueprintName || "")}&sort=name`;
+        repoLinks.automationsLabel = tr.dialog_menu_blueprints;
+        // Same icon HA's own config-sections.ts uses for the real
+        // Blueprints tab (mdiPaletteSwatch), confirmed against its real
+        // source.
+        repoLinks.automationsIcon = "mdi:palette-swatch";
+      }
+    }
+    // Same reopen-on-resolve reasoning as spookInfo above: the dialog
+    // header is already fully built by the time this would otherwise
+    // resolve, nothing in it to patch a brand-new line into afterwards.
+    const deviceIdentity = _resolveDeviceIdentity(this._hass, entityId, () => {
+      if (isDialogStale()) return;
+      this._openDetailDialog(entityId, historyEntry, communityOverride);
+    });
     let marketplaceInfo = null;
     // Both assigned later, once the menu/release-notes section below is
     // built, and read by the resolve callback right below, which only
@@ -5627,6 +7142,20 @@ class UpdateManagerPanel extends HTMLElement {
     // elements whenever that callback fires.
     let issuesMenuItemEl = null;
     let liveReleaseNotesHeading = null;
+    // Computed once, here, rather than inline at each of the two spots
+    // that need it below: both must agree on the exact same answer for
+    // the exact same version, see _isPrereleaseVersion's own comment for
+    // why a pre-release is excluded from the download count at all.
+    // Guarded by showPendingUpdate the same way effectiveTrustedVote
+    // below already is -- found live, 2026-12-02, same bug class as that
+    // one's own 2026-08-09 fix: u is undefined for the overwhelmingly
+    // common History-entry case, and this line threw synchronously for
+    // every one of them, before dialog.open was ever reached -- no
+    // History dialog could open at all. Both of this value's own
+    // downstream uses already live inside code that only ever runs once
+    // showPendingUpdate is true, so false is never actually acted on for
+    // a historyEntry-only open -- it only needs to not throw here.
+    const toVersionIsPrerelease = showPendingUpdate && _isPrereleaseVersion(u.latest_version);
     // Only worth asking for a confirmed Marketplace repository, re-derived
     // from the device's own configuration_url (via repoLinks above) so a
     // legacy-HACS-custom-repo/Core/OS/Supervisor-add-on entity never
@@ -5649,7 +7178,7 @@ class UpdateManagerPanel extends HTMLElement {
             while (issuesMenuItemEl.lastChild !== issuesMenuItemEl.firstChild) issuesMenuItemEl.removeChild(issuesMenuItemEl.lastChild);
             issuesMenuItemEl.append(tr.dialog_menu_issue_tracker_count(result.issues));
           }
-          if (liveReleaseNotesHeading) _applyReleaseNotesDownloads(liveReleaseNotesHeading, result.downloads);
+          if (liveReleaseNotesHeading && !toVersionIsPrerelease) _applyReleaseNotesDownloads(liveReleaseNotesHeading, result.downloads);
         });
       }
     }
@@ -5760,14 +7289,15 @@ class UpdateManagerPanel extends HTMLElement {
     const communityIdentifiable = communityOverride ? !!communityOverride.identifiable : false;
     const heldBackByCommunity =
       showPendingUpdate &&
-      effectiveTrustedVote !== "healthy" &&
-      communityProblematicCount > 0 &&
+      // effectiveTrustedVote/communityProblematicCount, not u's own plain
+      // fields: this needs to reflect a vote just cast in this same
+      // dialog session immediately, before coordinator.py's own
+      // held_back_by_community field has had a chance to catch up with a
+      // real refresh. The one place this project's own client-side code
+      // still needs communityBlocksAutoInstall itself, every other caller
+      // reads that field directly instead.
+      communityBlocksAutoInstall(effectiveTrustedVote, communityProblematicCount, u.auto_install_whitelisted) &&
       !u.auto_install_excluded &&
-      // Same whitelist override as communityBlocksAutoInstall's own,
-      // added 2026-10-10 -- this condition is hand-rolled rather than
-      // calling that shared function (pre-existing, not introduced here),
-      // so it needs this added by hand too.
-      !u.auto_install_whitelisted &&
       u.status !== "skipped";
     // isQueuedInRollout/isTierWaiting checked first: u.status itself is
     // still "ready" for a queued/tier-blocked entity (the real staging
@@ -5883,29 +7413,24 @@ class UpdateManagerPanel extends HTMLElement {
       const stateValue = document.createElement("ha-badge");
       stateValue.className = "dialog-header-status";
       const hasPendingUpdate = !!u || state.state === "on";
-      // "Update available" specifically (a History entry for an entity that
-      // currently also has a new, unrelated pending update): clickable,
-      // .type = "button" (ha-badge's own real prop for this, confirmed
-      // against its real source, gives it the ripple/cursor/role a plain
-      // badge doesn't have on its own), opening this same entity's live
-      // pending-update dialog (_openDetailDialog with no historyEntry)
-      // instead of just stating a fact with nowhere to go. "Up-to-date"
-      // and showPendingUpdate's own richer text stay plain, nothing
-      // useful to navigate to from either.
-      const canOpenPending = !showPendingUpdate && hasPendingUpdate;
+      // No longer ever clickable, direct user feedback, 2026-11-25: back
+      // when showPendingUpdate could be false for an entity that still
+      // genuinely had a pending update (hidden purely because this was
+      // opened via a specific History entry), this badge was the one way
+      // to actually get to it. Now that showPendingUpdate is simply `!!u`,
+      // that case can't happen any more. Whenever there's something
+      // pending, this section is already showing it, nowhere left to
+      // navigate to from here.
       stateValue.textContent = showPendingUpdate
         ? headerStateText
         : hasPendingUpdate
           ? tr.status_update_available
           : tr.status_up_to_date;
-      if (canOpenPending) {
-        stateValue.type = "button";
-        stateValue.addEventListener("click", () => this._openDetailDialog(entityId));
-      }
       // state.attributes.friendly_name, already the device's own real name
       // by the time it gets here (see entityState's own comment), not a
       // second, redundant friendlyEntityName(this._hass, entityId) call.
-      this._buildDialogHeaderShell(body, stateBadge, (state.attributes && state.attributes.friendly_name) || entityId, stateValue);
+      const headerName = (state.attributes && state.attributes.friendly_name) || entityId;
+      this._buildDialogHeaderShell(body, stateBadge, headerName, stateValue, _buildDeviceIdentityLine(headerName, deviceIdentity));
     } else {
       // A purely historical entry for an entity that no longer exists at
       // all: opening History for a long-removed entity used to have no
@@ -5931,14 +7456,13 @@ class UpdateManagerPanel extends HTMLElement {
     // its own History entries below instead (see the entries.forEach loop
     // further down), consistently, whether or not something's pending.
 
-    // showPendingUpdate (`u && !historyEntry`, not just `u`): opened via a
-    // specific History-tab row (historyEntry set) means the user wants
-    // that one past install, not also the entity's unrelated current
-    // pending update dragged in above it -- direct user feedback,
-    // 2026-07-27: that top section wasn't expected there at all. Same signal
-    // _openDetailDialog's own defaultExpandIndex already uses for the same
-    // reasoning. The Updates-tab/rollout-queue entry points (both `u`
-    // truthy, no historyEntry) are unaffected.
+    // showPendingUpdate (`!!u`): whenever the entity genuinely has a
+    // pending update, this section shows it, regardless of which row was
+    // actually clicked to open this dialog (an entity's own row, a
+    // rollout-queue entry, or a specific History entry). The embedded
+    // History section further down (its own defaultExpandIndex) is what
+    // actually responds to a specific historyEntry, by auto-expanding
+    // the matching card, entirely independent of this section.
     if (showPendingUpdate) {
       // No progress bar of our own here anymore (see "Open update",
       // 2026-07-29): live install progress now lives entirely in HA's own
@@ -6164,11 +7688,36 @@ class UpdateManagerPanel extends HTMLElement {
       // treatment as before -- unrelated to the timeline's own report
       // controls now (see addReportControls), which no longer depend on
       // this section existing at all.
-      const appendReleaseNotesSection = (notes, linkUrl) => {
+      const appendReleaseNotesSection = (notes, linkUrl, messages) => {
+        // Own alert per message, right above the actual notes, same shape
+        // more-info-update.ts itself now renders these in (see
+        // _fetchNativeReleaseNotes's own comment), e.g. "do not unplug
+        // the device while updating". Independent of where `notes` itself
+        // ended up coming from (native, or one of the fallbacks below):
+        // these describe the install itself, not the text shown under it.
+        for (const message of messages || []) {
+          const messageAlert = document.createElement("ha-alert");
+          messageAlert.alertType = message.severity;
+          messageAlert.textContent = message.message;
+          body.insertBefore(messageAlert, releaseNotesAnchor);
+        }
         // Captured into the outer liveReleaseNotesHeading (see this
         // method's own marketplaceInfo comment) so a downloads count that
         // resolves after this heading already exists can still reach it.
-        liveReleaseNotesHeading = insertReleaseNotesSection(body, releaseNotesAnchor, tr, notes, releaseUrl, u.installed_version, u.latest_version, linkUrl, marketplaceInfo && marketplaceInfo.downloads, timelineImmediatelyAboveReleaseNotes);
+        // toVersionIsPrerelease gates both this initial pass and that
+        // later one identically (see _isPrereleaseVersion's own comment).
+        liveReleaseNotesHeading = insertReleaseNotesSection(
+          body,
+          releaseNotesAnchor,
+          tr,
+          notes,
+          releaseUrl,
+          u.installed_version,
+          u.latest_version,
+          linkUrl,
+          !toVersionIsPrerelease && marketplaceInfo && marketplaceInfo.downloads,
+          timelineImmediatelyAboveReleaseNotes
+        );
         if (notes) this._appendUpstreamReleaseNotes(body, releaseNotesAnchor, tr, notes, releaseUrl, u.installed_version, u.latest_version);
       };
       // entityId === CORE_UPDATE_ENTITY_ID only: also resolve the blog
@@ -6208,7 +7757,7 @@ class UpdateManagerPanel extends HTMLElement {
         // resolution (see its own comment) -- a rejected update/release_notes
         // call and a resolved-but-empty one both need exactly the same
         // fallback treatment, so one .then() here covers both.
-        this._fetchNativeReleaseNotes(entityId, u.latest_version).then(async (notes) => {
+        this._fetchNativeReleaseNotes(entityId, u.latest_version).then(async ({ notes, messages }) => {
           // Stale by the time it resolves (dialog closed, or reopened for
           // a different entity) -- checked *before* the fallback fetch
           // below too, not just after it, so a stale dialog doesn't still
@@ -6226,9 +7775,21 @@ class UpdateManagerPanel extends HTMLElement {
               releaseUrl, u.installed_version, u.latest_version, entityId
             ));
           }
+          // Last resort, see _applyZigbeeOtaFallback's own comment --
+          // harmless no-op for anything that isn't a genuine match.
+          let sourceUrl;
+          ({ notes: finalNotes, sourceUrl } = await this._applyZigbeeOtaFallback(
+            finalNotes, entityId, u.installed_version, u.latest_version
+          ));
           const { linkUrl } = await withCoreAnnouncement(correctedUrl);
           if (loader) loader.remove();
-          if (!isDialogStale() && (finalNotes || releaseUrl)) appendReleaseNotesSection(finalNotes, linkUrl);
+          // messages.length on its own is also reason enough to show this
+          // section, same as more-info-update.ts's own real condition
+          // (confirmed against its source): a warning can matter even
+          // when nothing else here has anything to show.
+          if (!isDialogStale() && (finalNotes || releaseUrl || sourceUrl || messages.length)) {
+            appendReleaseNotesSection(finalNotes, linkUrl || sourceUrl, messages);
+          }
         });
       } else {
         const releaseSummary = state && state.attributes && state.attributes.release_summary;
@@ -6250,9 +7811,14 @@ class UpdateManagerPanel extends HTMLElement {
           this._fetchGithubReleaseNotesFallback(
             releaseUrl, u.installed_version, u.latest_version, entityId
           ).then(async ({ notes, correctedUrl }) => {
+            // Last resort, see _applyZigbeeOtaFallback's own comment --
+            // harmless no-op for anything that isn't a genuine match.
+            const { notes: finalNotes, sourceUrl } = await this._applyZigbeeOtaFallback(
+              notes, entityId, u.installed_version, u.latest_version
+            );
             const { linkUrl } = await withCoreAnnouncement(correctedUrl);
             if (loader) loader.remove();
-            if (!isDialogStale() && (notes || releaseUrl)) appendReleaseNotesSection(notes, linkUrl);
+            if (!isDialogStale() && (finalNotes || releaseUrl || sourceUrl)) appendReleaseNotesSection(finalNotes, linkUrl || sourceUrl);
           });
         }
       }
@@ -6305,8 +7871,8 @@ class UpdateManagerPanel extends HTMLElement {
     // (no current pending update, u is undefined) still gets one, found
     // live, 2026-11-05: the first version only ever built this when u was
     // truthy, so opening the dialog from the History tab for an
-    // already-up-to-date entity (or a live one, but via a historyEntry
-    // override) silently had no menu at all, even though the repository is
+    // already-up-to-date entity silently had no menu at all, even though
+    // the repository is
     // exactly as real either way. Appended to `dialog` (slot=
     // "headerActionItems", see ha-adaptive-dialog's own real source) right
     // here rather than up where the title span is appended, simply because
@@ -6316,7 +7882,7 @@ class UpdateManagerPanel extends HTMLElement {
     // Supervisor/OS, which have no repository at all, or a brand-new
     // entity with no History yet and no current pending update either.
     {
-      if (repoLinks.configuration || repoLinks.repository || repoLinks.issues) {
+      if (repoLinks.configuration || repoLinks.repository || repoLinks.about || repoLinks.issues) {
         // A real ha-icon-button trigger with an explicit placement, not
         // the toolbar's own plain-button pattern (_syncOverflowMenu's own
         // menuBtn above), fixing an earlier bug where opening this
@@ -6357,7 +7923,18 @@ class UpdateManagerPanel extends HTMLElement {
           const { marketplace } = repoLinks.configuration;
           addMenuLink("configuration", marketplace ? "mdi:store" : "mdi:cog", marketplace ? tr.dialog_menu_marketplace : tr.dialog_menu_visit);
         }
+        // automationsLabel is already known for certain whenever this
+        // renders at all (unlike issues' own marketplaceInfo below, which
+        // can still be mid-flight the first time its own menu item
+        // exists): repoLinks.automations only ever comes from spookInfo
+        // above, resolved as one single object, count included, well
+        // before the menu-building code even runs. First, ahead of
+        // repository/about: the one in-app link among these three (every
+        // other item here opens an external page), and the one most
+        // people actually want first for a Spook blueprint entity.
+        if (repoLinks.automations) addMenuLink("automations", repoLinks.automationsIcon, repoLinks.automationsLabel);
         if (repoLinks.repository) addMenuLink("repository", "mdi:github", tr.dialog_menu_repository);
+        if (repoLinks.about) addMenuLink("about", "mdi:information-outline", tr.dialog_menu_about);
         if (repoLinks.issues) {
           // The open-issue count, when Marketplace's own real repository
           // info has already resolved it (marketplaceInfo, see this
@@ -6382,6 +7959,11 @@ class UpdateManagerPanel extends HTMLElement {
           if (value === "configuration" && repoLinks.configuration) {
             if (repoLinks.configuration.inApp) this._navigate(repoLinks.configuration.href);
             else window.open(repoLinks.configuration.href, "_blank", "noopener");
+          } else if (value === "automations" && repoLinks.automations) {
+            // An in-app HA path (/config/automation|script/dashboard?...),
+            // not an external URL, same treatment as configuration's own
+            // inApp branch above, see _repoMenuLinks's own top comment.
+            this._navigate(repoLinks.automations);
           } else if (repoLinks[value]) {
             window.open(repoLinks[value], "_blank", "noopener");
           }
@@ -6478,7 +8060,7 @@ class UpdateManagerPanel extends HTMLElement {
         const content = document.createElement("div");
         content.className = "card-content dialog-history-card";
 
-        const versionText = `${entry.from_version} → ${entry.to_version}`;
+        const versionText = formatVersionJump(entry.from_version, entry.to_version, entry.from_version_real, entry.to_version_real);
         const whenText = relativeTime(tr, entry.installed_at);
         const pill = entry.auto_installed
           ? this._buildTimerPill({ icon: ICON_AUTO_DOWNLOAD, title: installMethodText(tr, entry) })
@@ -6505,6 +8087,7 @@ class UpdateManagerPanel extends HTMLElement {
         end.className = "row-end";
         if (pill) end.appendChild(pill);
         const isDefaultExpanded = index === defaultExpandIndex;
+        if (isDefaultExpanded) defaultExpandedCardEl = card;
         const chevron = document.createElement("ha-svg-icon");
         chevron.path = ICON_CHEVRON_DOWN;
         chevron.className = "dialog-history-chevron";
@@ -6546,14 +8129,19 @@ class UpdateManagerPanel extends HTMLElement {
             [tr.group_ready, entry.announced_at ? absoluteWhen(tr, entry.announced_at, this._hass) : null],
             [tr.dialog_history_installed_at, absoluteWhen(tr, entry.installed_at, this._hass)],
             [tr.dialog_history_method_label, installMethodText(tr, entry)],
-            // null (not just false) on a manual install -- install_log.py's
+            // null (not just false) on a manual install: install_log.py's
             // own backup_used field is only ever a sure fact for an
             // auto-install (its own dispatch unconditionally requests a
             // backup whenever the entity supports it); a manual install
             // could equally have gone through HA's own native dialog and
             // its own separate checkbox, entirely invisible to us, so this
-            // row is left out rather than guessing.
-            [tr.dialog_history_backup_label, entry.backup_used == null ? null : (entry.backup_used ? tr.dialog_history_backup_yes : tr.dialog_history_backup_no)],
+            // row is left out rather than guessing. Also null (not the old
+            // "Not supported by this entity") for a real false now too,
+            // direct user feedback, 2026-11-27: there's nothing to act on
+            // or even note about an entity that was simply never capable
+            // of a backup to begin with, same as any other not-actually-
+            // relevant fact already left off this card entirely.
+            [tr.dialog_history_backup_label, entry.backup_used ? tr.dialog_history_backup_yes : null],
           ])
         );
 
@@ -6613,7 +8201,19 @@ class UpdateManagerPanel extends HTMLElement {
           !!entry.release_notes &&
           _findChangelogHeadingIndex(entry.release_notes, entry.from_version) != null &&
           _findChangelogHeadingIndex(entry.release_notes, entry.to_version) == null;
-        if (entry.release_notes && !releaseNotesLooksWrongForThisJump) {
+        // Temporary: install_log.py's own async_backfill_broken_release_notes
+        // docstring explains the bug this repairs (a since-fixed services.py
+        // tuple-unpacking bug, shipped 2026-09-30 to 2026-12-04, stored the
+        // bare repo owner name as release_notes instead of the real
+        // changelog). That backend sweep only runs on a manual refresh/the
+        // new hourly cycle; this lets opening this one entry repair itself
+        // immediately too, instead of waiting for either. See
+        // TODO-CLAUDE.md for removing this alongside that backend sweep.
+        const releaseNotesLooksLikeBrokenOwner =
+          !!entry.release_notes &&
+          !!_parseGithubReleaseUrl(entry.release_url) &&
+          entry.release_notes === _parseGithubReleaseUrl(entry.release_url).owner;
+        if (entry.release_notes && !releaseNotesLooksWrongForThisJump && !releaseNotesLooksLikeBrokenOwner) {
           // Same heading the pending-update dialog's own Release notes
           // section now has (2026-08-01, direct user feedback: "dit
           // consistent doorvoeren binnen een history item" -- History's
@@ -6622,9 +8222,8 @@ class UpdateManagerPanel extends HTMLElement {
           // already-available data (install_log.py's own frozen snapshot),
           // no fetch involved, same as every other synchronously-built part
           // of this card.
-          //
           // No downloads count here, unlike the pending-update section's
-          // own call above: marketplaceInfo.downloads is the repository's
+          // own call below: marketplaceInfo.downloads is the repository's
           // all-time total, not a per-version figure, and this card is
           // about whichever past version entry.to_version names, almost
           // never the repo's current latest.
@@ -6654,7 +8253,7 @@ class UpdateManagerPanel extends HTMLElement {
         let releaseNotesFetchStarted = false;
         const ensureReleaseNotesSection = () => {
           if (
-            (entry.release_notes && !releaseNotesLooksWrongForThisJump) ||
+            (entry.release_notes && !releaseNotesLooksWrongForThisJump && !releaseNotesLooksLikeBrokenOwner) ||
             releaseNotesFetchStarted ||
             !entry.release_url
           ) {
@@ -6688,6 +8287,22 @@ class UpdateManagerPanel extends HTMLElement {
             if (isCore) {
               const announcement = await this._fetchCoreAnnouncement(entry.to_version);
               linkUrl = announcement.url || correctedUrl;
+            }
+            // Temporary, same repair this closure's own
+            // releaseNotesLooksLikeBrokenOwner comment explains -- makes
+            // this live fetch's result stick in install_log.py's own
+            // storage too, not just this one render, fire-and-forget (the
+            // section right below already shows the real notes regardless
+            // of whether this save succeeds).
+            if (notes && releaseNotesLooksLikeBrokenOwner) {
+              this._hass
+                .callWS({
+                  type: "update_manager/patch_history_release_notes",
+                  entity_id: entry.entity_id,
+                  to_version: entry.to_version,
+                  release_notes: notes,
+                })
+                .catch(() => {});
             }
             loader.remove();
             if (isDialogStale()) return;
@@ -6796,9 +8411,7 @@ class UpdateManagerPanel extends HTMLElement {
     const actions = document.createElement("div");
     actions.slot = "footer";
 
-    // Same showPendingUpdate guard as the body content above -- no Skip
-    // for the entity's unrelated pending update either when this dialog
-    // was opened for one specific past History entry. Only shown as a
+    // Same showPendingUpdate guard as the body content above. Only shown as a
     // reaction to our own community-verdict signal (found by review,
     // 2026-07-29, part of handing Install off to HA's own dialog below):
     // shown unconditionally, Skip was just as much "namaak" of HA's own
@@ -6928,8 +8541,74 @@ class UpdateManagerPanel extends HTMLElement {
     // (release notes, community verdict) can still append more content
     // after this and shift things slightly -- same accepted trade-off the
     // 200ms delay below already makes for those, not worth chasing further.
+    // Jumps straight to the matched card itself for a first-ever open of
+    // this specific historyEntry (hasRememberedScroll false, nothing
+    // remembered yet for this exact key), rather than defaulting to 0.
+    // Found live, 2026-11-25: this used to work by accident, the live
+    // pending section (see showPendingUpdate above) was hidden entirely
+    // for a historyEntry open, so the expanded card always sat right at
+    // the top anyway, with nothing above it to scroll past. Now that
+    // section always shows when there's a pending update, the expanded
+    // card can sit well below the fold with nothing bringing it into
+    // view on its own. Never overrides an actually-remembered position
+    // (a real scroll position from a genuine prior open of this same
+    // key, e.g. _afterDialogAction's own self-refresh).
+    const applyDialogScroll = (el) => {
+      if (!el) return;
+      if (historyEntry && defaultExpandedCardEl && !hasRememberedScroll) {
+        defaultExpandedCardEl.scrollIntoView({ block: "start" });
+      } else {
+        el.scrollTop = restoreScrollTop;
+      }
+    };
     const dialogScrollEl = this._dialogScrollContainer();
-    if (dialogScrollEl) dialogScrollEl.scrollTop = restoreScrollTop;
+    applyDialogScroll(dialogScrollEl);
+    // Found live, 2026-11-25: the two fixed-timing calls alone (this one,
+    // and the 200ms-delayed one below) weren't enough specifically when
+    // showPendingUpdate is also true. That section's own release-notes/
+    // community-verdict fetches (the exact "can still append more content
+    // after this and shift things slightly" ones the comment above
+    // already calls out) sit *above* the History section in the DOM, so
+    // landing late pushes the already-scrolled-to card down out of view
+    // again, consistently, not just as rare drift. A short-lived observer
+    // re-applies the same scroll every time anything in the dialog
+    // actually changes, instead of guessing a longer fixed delay that
+    // would still just be a bigger version of the same bet. Bounded
+    // (_HISTORY_SCROLL_OBSERVER_TIMEOUT_MS), not forever: once every
+    // relevant fetch has had a generous chance to land, further changes
+    // (e.g. a live hass push unrelated to any of this) shouldn't keep
+    // fighting a scroll position the user may have since moved away from
+    // on purpose.
+    if (historyEntry && defaultExpandedCardEl && !hasRememberedScroll) {
+      // Stops correcting the instant the user scrolls on their own, found
+      // by code review: without this, any further mutation in this same
+      // window (e.g. an unrelated hass push) yanked the view back down
+      // against a scroll the user had just made on purpose. A plain
+      // "scroll" listener alone can't tell the two apart, since
+      // scrollIntoView below fires one too, so a scroll seen shortly after
+      // our own (same instant, non-smooth scrollIntoView) is attributed to
+      // that call instead of the user.
+      let userScrolledAway = false;
+      let lastProgrammaticScrollAt = 0;
+      const onUserScroll = () => {
+        if (Date.now() - lastProgrammaticScrollAt > 150) userScrolledAway = true;
+      };
+      dialogScrollEl?.addEventListener("scroll", onUserScroll, { passive: true });
+      const stopObserving = () => {
+        scrollObserver.disconnect();
+        dialogScrollEl?.removeEventListener("scroll", onUserScroll);
+      };
+      const scrollObserver = new MutationObserver(() => {
+        if (isDialogStale() || userScrolledAway) {
+          stopObserving();
+          return;
+        }
+        lastProgrammaticScrollAt = Date.now();
+        defaultExpandedCardEl.scrollIntoView({ block: "start" });
+      });
+      scrollObserver.observe(dialog, { childList: true, subtree: true });
+      setTimeout(stopObserving, HISTORY_SCROLL_OBSERVER_TIMEOUT_MS);
+    }
 
     // A short, fixed delay before actually showing the dialog -- direct
     // user feedback, 2026-08-01: every dialog visibly shifted layout right
@@ -6966,11 +8645,10 @@ class UpdateManagerPanel extends HTMLElement {
       // element at all, so the single synchronous reset further up isn't
       // reliable for this specific case. Queried fresh here instead, once
       // the dialog is actually open and its real scrollable element is
-      // guaranteed to exist -- restoreScrollTop is still 0 for a never-
-      // before-seen entity/entry, so this is a no-op for anything the
-      // synchronous reset above already correctly handled.
+      // guaranteed to exist, a no-op for anything the synchronous call
+      // above already correctly handled.
       const freshScrollEl = this._dialogScrollContainer();
-      if (freshScrollEl) freshScrollEl.scrollTop = restoreScrollTop;
+      applyDialogScroll(freshScrollEl);
     }, 200);
   }
 
@@ -7162,6 +8840,62 @@ class UpdateManagerPanel extends HTMLElement {
     modal.open = true;
   }
 
+  // Plain, read-only info modal for the AI safety check's own reason text
+  // (direct user feedback, 2026-11-26). Same bare ha-dialog construction
+  // as _openListModal above, much simpler content (no form, no Save, just
+  // a close button), nothing to revert on close either.
+  //
+  // retryAction, when given (a failed check still worth retrying, see
+  // _buildTimeline's own call site), adds a "Try again" button as plain
+  // body content, below the reason text -- direct user feedback,
+  // 2026-12-03: not the footer, that's Close's own spot already, and this
+  // is the one place that already shows the raw, unpredictable provider
+  // error (a 503 "high demand", say) worth retrying for.
+  _openAiCheckReasonModal(tr, reason, retryAction) {
+    const modal = document.createElement("ha-dialog");
+    modal.headerTitle = tr.ai_safety_check_reason_title;
+    const body = document.createElement("p");
+    body.className = "hint";
+    body.textContent = reason;
+    modal.appendChild(body);
+    if (retryAction) {
+      // ha-progress-button, same _runProgressAction idiom as every other
+      // action button in this dialog (see addAction's own comment) --
+      // direct user feedback, 2026-12-03: closing this modal immediately
+      // on click, with the real retry still running in the background,
+      // gave no sign anything was happening at all, and the timeline kept
+      // showing the stale pre-retry failure until manually reopened. The
+      // backend call is now awaited all the way through (see
+      // install_manager.py's own async_retry_ai_check), so the spinner
+      // stays up for exactly as long as the real check takes, and this
+      // modal only closes once _afterDialogAction (inside retryAction)
+      // has already rebuilt the dialog with the fresh result.
+      const retryBtn = document.createElement("ha-progress-button");
+      retryBtn.appearance = "filled";
+      retryBtn.size = "s";
+      retryBtn.className = "ai-check-retry-btn";
+      retryBtn.label = tr.retry_ai_check;
+      retryBtn.addEventListener("click", () =>
+        _runProgressAction(retryBtn, async () => {
+          await retryAction();
+          modal.open = false;
+        })
+      );
+      modal.appendChild(retryBtn);
+    }
+    const closeBtn = document.createElement("ha-button");
+    closeBtn.slot = "footer";
+    closeBtn.appearance = "outlined";
+    closeBtn.textContent = tr.close;
+    closeBtn.addEventListener("click", () => {
+      modal.open = false;
+    });
+    modal.appendChild(closeBtn);
+    modal.addEventListener("closed", () => modal.remove());
+    this.shadowRoot.appendChild(modal);
+    modal.open = true;
+  }
+
   // Shared by every plain "label [+ description] + one ha-selector control"
   // row across General/Postponement/Auto-update below (2026-08-11 code
   // review: five call sites were hand-copying the same heading/description/
@@ -7170,18 +8904,27 @@ class UpdateManagerPanel extends HTMLElement {
   // (_buildPostponementCard's own renderSchedule) don't go through this --
   // those need a second control (the remove button) alongside the
   // selector, not just one.
-  _buildSettingsRow(tr, { headingText, descriptionText, selector, key, coerce = (v) => v }) {
+  // disabled/disabledReason: same convention package-tracker-card.js/
+  // slideshow-card.js's own _mkFormRow already use (ported from
+  // cover-media-card.js originally). disabledReason replaces
+  // descriptionText while disabled, control.disabled is set directly
+  // (ha-selector already supports this natively), and the row gets a
+  // shared dimmed/non-interactive class. Those cards recompute `disabled`
+  // fresh on every full-form rebuild; this card doesn't rebuild on every
+  // change, so a caller that needs this to react live to another row's
+  // own value re-calls this same logic itself (see the AI entity-picker
+  // row below) instead of that happening automatically here.
+  _buildSettingsRow(tr, { headingText, descriptionText, selector, key, coerce = (v) => v, disabled = false, disabledReason = null }) {
     const row = document.createElement("ha-settings-row");
+    row.classList.toggle("settings-row-disabled", disabled);
     const heading = document.createElement("span");
     heading.slot = "heading";
     heading.textContent = headingText;
     row.appendChild(heading);
-    if (descriptionText) {
-      const description = document.createElement("span");
-      description.slot = "description";
-      description.textContent = descriptionText;
-      row.appendChild(description);
-    }
+    const descriptionEl = document.createElement("span");
+    descriptionEl.slot = "description";
+    descriptionEl.textContent = disabled ? disabledReason : descriptionText;
+    if (descriptionEl.textContent) row.appendChild(descriptionEl);
     const control = document.createElement("ha-selector");
     control.hass = this._hass;
     control.selector = selector;
@@ -7193,10 +8936,25 @@ class UpdateManagerPanel extends HTMLElement {
     // validation sense (a real value/default is always already in
     // _formData), so this is safe everywhere.
     control.required = false;
+    control.disabled = disabled;
     control.value = coerce(this._formData[key]);
     control.addEventListener("value-changed", (e) => {
-      this._formData = { ...this._formData, [key]: e.detail.value };
-      control.value = e.detail.value;
+      // undefined -> null (direct user feedback, 2026-11-26, a real "Settings
+      // saved" failure): a single, clearable entity selector (the AI
+      // safety check row, the first field through this helper that can
+      // ever be emptied back out) fires value-changed with detail.value
+      // undefined once cleared, not null. Left as undefined, the key
+      // survives in _formData/pickKnownSettings (the key itself is still
+      // present), but JSON.stringify drops any key whose value is
+      // undefined when callWS serializes the save payload, so the schema
+      // then sees the key missing entirely, not a real None, and rejects
+      // it as "required key not provided" even though None is explicitly
+      // an accepted value. Normalized here, in the one shared place every
+      // field's own value-changed already passes through, instead of
+      // coercing it separately in each call site that happens to need it.
+      const value = e.detail.value === undefined ? null : e.detail.value;
+      this._formData = { ...this._formData, [key]: value };
+      control.value = value;
       this._scheduleAutosave();
     });
     row.appendChild(control);
@@ -7413,10 +9171,83 @@ class UpdateManagerPanel extends HTMLElement {
     // this project's own sibling Lovelace cards already put at the bottom
     // of their editor, direct user feedback: that same versioned GitHub
     // link belongs at the very bottom of Update Manager's own Settings
-    // page too.
-    wrap.appendChild(this._buildVersionLink());
+    // page too. Now a row, not just that one link: "Copy settings" sits
+    // to its left, same footer, so both end up in the one spot someone
+    // scrolling to "the bottom of Settings" already expects to check.
+    wrap.appendChild(this._buildSettingsFooter(tr));
 
     return wrap;
+  }
+
+  _buildSettingsFooter(tr) {
+    const footer = document.createElement("div");
+    footer.className = "settings-footer";
+
+    // A plain <button>, not ha-button, direct user feedback, 2026-11-28:
+    // this is a debug aid, not something that should stand out next to
+    // the version link it now sits beside, same muted, unobtrusive
+    // treatment as that link, not a real call-to-action's own visual
+    // weight.
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "version-link settings-footer-copy-btn";
+    copyBtn.textContent = tr.copy_settings_button;
+    copyBtn.addEventListener("click", () => this._copySettingsToClipboard(tr));
+    footer.appendChild(copyBtn);
+
+    const separator = document.createElement("span");
+    separator.className = "settings-footer-separator";
+    separator.textContent = "·";
+    footer.appendChild(separator);
+
+    footer.appendChild(this._buildVersionLink());
+    return footer;
+  }
+
+  // For pasting into a GitHub issue, direct user feedback, 2026-11-28: a
+  // bug report's own back-and-forth usually needs the exact same settings
+  // questions asked every time, this skips that round trip. Plain
+  // pickKnownSettings (the same filtered shape save_settings itself
+  // sends), not a prettier, hand-built shape of its own: no second form to
+  // keep in sync with the real settings, and this is already exactly what
+  // a later "paste to import" would need to read back in too. No access
+  // token in here (that lives entirely in github_auth_manager, never in
+  // entry.options/_formData at all), only the plain linked username, the
+  // one part of that genuinely worth knowing for a bug report (an expired
+  // link still counts as "linked" here, same as the Settings card itself
+  // still shows that username rather than treating it as unlinked).
+  //
+  // this._linkedGithubUsername read directly here, not a fresh
+  // update_manager/github_link_status call: confirmed live, 2026-11-28,
+  // failing specifically in Safari (both the Companion App's own webview
+  // and plain mobile Safari) even after the execCommand fix. Safari is
+  // markedly stricter than Chrome about "this click still counts as a
+  // trusted user gesture". An await before the actual clipboard call,
+  // even a single fast local round trip, was enough to lose it there,
+  // where Chrome tolerated the exact same gap without issue. This method
+  // now does nothing async at all before _copyTextToClipboard itself, so
+  // that call is the first (and only) await in the whole chain, same
+  // "right at the click, nothing in between" shape _buildCommunityCard's
+  // own renderLinked/renderNotLinked/renderExpired already keep this
+  // field updated for.
+  async _copySettingsToClipboard(tr) {
+    const settings = pickKnownSettings(this._formData);
+    const payload = { ...settings, github_username: this._linkedGithubUsername || null };
+    try {
+      await _copyTextToClipboard(JSON.stringify(payload, null, 2));
+      this._showToast(tr.copy_settings_toast);
+    } catch (err) {
+      // Logged, not just toasted: a generic "couldn't copy" toast alone
+      // gave no way to tell why, found live, 2026-11-28, repeated failures
+      // across a reload and a full restart with no clearer picture either
+      // time. This is the one thing that actually says what the real
+      // browser/webview did (navigator.clipboard missing entirely,
+      // writeText's own rejection reason, or execCommand genuinely
+      // returning false), console-visible for whoever's debugging this
+      // live rather than guessed at blind from the outside.
+      console.error("Update Manager: couldn't copy settings to clipboard", err);
+      this._showToast(tr.copy_settings_failed_toast);
+    }
   }
 
   _buildVersionLink() {
@@ -7477,10 +9308,19 @@ class UpdateManagerPanel extends HTMLElement {
     card.appendChild(actionsContainer);
 
     const renderNotLinked = () => {
+      // Kept in sync here, not fetched fresh at copy time: see
+      // _copySettingsToClipboard's own comment for why that fetch has to
+      // stay out of its own call path entirely.
+      this._linkedGithubUsername = null;
       if (this._communityLinkPollTimer) {
         clearInterval(this._communityLinkPollTimer);
         this._communityLinkPollTimer = null;
       }
+      // Restores the card's own original intro, in case renderLinked's
+      // own swapped-in version (see its own comment) is still showing
+      // from before an Unlink click reached this same, still-live card
+      // instance without a full rebuild.
+      hint.textContent = tr.community_section_desc;
       statusContainer.innerHTML = "";
       actionsContainer.innerHTML = "";
       const linkBtn = document.createElement("ha-progress-button");
@@ -7496,11 +9336,43 @@ class UpdateManagerPanel extends HTMLElement {
     };
 
     const renderLinked = (username) => {
+      this._linkedGithubUsername = username;
+      // The card's own intro (`hint`, still in scope) otherwise kept
+      // saying "link your GitHub account" even once already linked --
+      // direct user feedback, 2026-11-27, a stale call-to-action for
+      // someone who's already done exactly that. renderNotLinked/
+      // renderExpired below keep the original text, that CTA is still
+      // exactly right there.
+      hint.textContent = tr.community_section_desc_linked;
       statusContainer.innerHTML = "";
       actionsContainer.innerHTML = "";
       const linkedText = document.createElement("p");
+      // .field-label, not left unstyled: a bare <p> here keeps the
+      // browser's own default paragraph margin, which is what was
+      // leaving too much whitespace above the stats line below it.
+      linkedText.className = "field-label";
       linkedText.textContent = tr.community_linked_as(username);
       statusContainer.appendChild(linkedText);
+      // Own small stats line, direct user feedback, 2026-11-27:
+      // community-votes' own analysis/voters.json already tracks this
+      // across the whole repo (a single, no-auth, no-API-rate-limit
+      // static file, see voter_stats.py's own docstring), this username's
+      // own entry picked out of it server-side. Resolved async, appended
+      // on top of (never instead of) linkedText above, same "the primary
+      // fact stays on screen immediately, this is purely supplementary"
+      // reasoning as the vote-nudge section's own comment. null whenever
+      // there's nothing to show (genuinely never voted yet, or a fetch
+      // failure), no stats line at all then, rather than a confusing
+      // "0 votes" that can't tell the two apart.
+      const generation = (this._voterStatsGeneration = (this._voterStatsGeneration || 0) + 1);
+      this._hass.callWS({ type: "update_manager/voter_stats" }).then((stats) => {
+        if (this._voterStatsGeneration !== generation || !statusContainer.isConnected) return;
+        if (!stats || !stats.total_votes) return;
+        const statsText = document.createElement("p");
+        statsText.className = "hint";
+        statsText.textContent = tr.voter_stats_summary(stats.total_votes);
+        statusContainer.appendChild(statsText);
+      });
       const unlinkBtn = document.createElement("ha-progress-button");
       unlinkBtn.appearance = "plain";
       unlinkBtn.label = tr.community_unlink;
@@ -7522,6 +9394,7 @@ class UpdateManagerPanel extends HTMLElement {
     // link (renderPending below), just from an already-linked-but-broken
     // starting point instead of never-linked.
     const renderExpired = (username) => {
+      this._linkedGithubUsername = username;
       statusContainer.innerHTML = "";
       actionsContainer.innerHTML = "";
       const expiredText = document.createElement("p");
@@ -7876,7 +9749,13 @@ class UpdateManagerPanel extends HTMLElement {
   // shows viewEl; toggling open hides it and shows the form instead, never
   // both. null for every other caller (_buildCommunitySection's own
   // Journey B, which has no such separate static element to begin with).
-  _buildVoteControls(container, tr, entityId, version, allowHealthy, myVerdict, myReason, onVoted, actionsRow = null, viewEl = null) {
+  // toggleLabelOverride (optional): replaces tr.community_report_toggle
+  // specifically, only reachable while nothing's been voted yet and
+  // allowHealthy is false (Journey A). An already-cast problematic vote
+  // always keeps tr.community_vote_problematic_update regardless, that
+  // label is about revising your own existing report, not about this
+  // particular opening action.
+  _buildVoteControls(container, tr, entityId, version, allowHealthy, myVerdict, myReason, onVoted, actionsRow = null, viewEl = null, toggleLabelOverride = null) {
     // reason (optional): rendered via buildReasonItem right under the
     // confirmation text, the exact same block "Your own reason" shows once
     // community-votes' own automation has processed the vote and it comes
@@ -7896,29 +9775,27 @@ class UpdateManagerPanel extends HTMLElement {
       }
     };
 
-    const submitVote = async (verdict, extra) => {
-      try {
-        // Returns whether this replaced an earlier vote of yours (see
-        // websocket_api.py's own is_vote_update), not derived here --
-        // community-votes' own process-vote.yml now updates a repeat vote
-        // in place instead of rejecting it as a duplicate (2026-07-23).
-        return await this._hass.callWS({ type: "update_manager/vote", entity_id: entityId, version, verdict, ...extra });
-      } catch (err) {
-        this._showToast(describeLoadError(err));
-        throw err;
-      }
-    };
-
     const formContainer = document.createElement("div");
     formContainer.hidden = true;
 
     if (allowHealthy && myVerdict !== "healthy") {
       const healthyBtn = document.createElement("ha-progress-button");
       healthyBtn.appearance = "filled";
+      // Same size as the Updates tab's own vote-nudge card (_renderVoteNudgeCandidate's
+      // own healthyBtn) -- direct user feedback: these two buttons answer
+      // the exact same question, so they should read as the same size of
+      // action wherever either one shows up.
+      healthyBtn.size = "s";
+      // Same verdictIcon() the read-only verdict badge elsewhere on this
+      // tab already uses for this exact healthy/problematic pairing (thumb
+      // up vs. alert) -- ha-progress-button's own real source (verified)
+      // exposes iconPath as a plain reactive property, not a slotted
+      // child, unlike toggleBtn's own plain ha-button below.
+      healthyBtn.iconPath = verdictIcon(false);
       healthyBtn.label = tr.community_vote_healthy;
       healthyBtn.addEventListener("click", () =>
         _runProgressAction(healthyBtn, async () => {
-          const result = await submitVote("healthy", {});
+          const result = await this._submitVote({ entity_id: entityId, version, verdict: "healthy" });
           onVoted?.("healthy", null);
           showConfirmed(tr.community_vote_confirmed_healthy(result.updated, result.own_repo_healthy_vote));
         })
@@ -7951,10 +9828,11 @@ class UpdateManagerPanel extends HTMLElement {
     // since 2026-08-14).
     const toggleBtn = document.createElement("ha-button");
     toggleBtn.appearance = allowHealthy ? "filled" : "outlined";
-    // "s" for Journey A only, matching addAction's own buttons right next
-    // to it there (direct user feedback, 2026-11-05); Journey B (History)
-    // keeps the default size, untouched by this same pass.
-    if (!allowHealthy) toggleBtn.size = "s";
+    // "s" everywhere now, not just Journey A -- matches healthyBtn right
+    // next to it (both journeys) and the Updates tab's own vote-nudge
+    // card, direct user feedback: same size wherever this same action
+    // shows up.
+    toggleBtn.size = "s";
     // GitHub issue #7: this button stays visible even after an already-cast
     // problematic vote (see the comment block above), but it used to keep
     // showing the exact same "not yet voted" label, giving no sign the vote
@@ -7968,23 +9846,84 @@ class UpdateManagerPanel extends HTMLElement {
         ? tr.community_vote_problematic_update
         : allowHealthy
         ? tr.community_vote_problematic
-        : tr.community_report_toggle;
+        : toggleLabelOverride || tr.community_report_toggle;
+    // No icon in Journey A (direct user feedback, 2026-11-29): there, this
+    // button lives right under the verdict sentence's own colored icon
+    // (see addReportControls' own wrapper handling), so a second alert icon
+    // right next to its label was redundant, that sentence already carries
+    // the same icon once. Journey B's own verdict sentence doesn't
+    // reliably carry that same icon though (found live, 2026-12-02): a
+    // jump nobody's voted on yet shows a plain, icon-less "not yet rated"
+    // line instead, and an already-healthy-only verdict shows a thumb-up
+    // icon, neither one actually duplicating an alert icon this button
+    // would otherwise add, so it keeps its own icon there, matching
+    // healthyBtn right next to it.
+    if (allowHealthy) {
+      const toggleIcon = document.createElement("ha-svg-icon");
+      toggleIcon.slot = "start";
+      toggleIcon.path = verdictIcon(true);
+      toggleIcon.style.setProperty("--mdc-icon-size", "16px");
+      toggleBtn.appendChild(toggleIcon);
+    }
     toggleBtn.addEventListener("click", () => {
       formContainer.hidden = !formContainer.hidden;
       if (viewEl) viewEl.hidden = !formContainer.hidden;
+      // Hide itself once the form it opens is showing: it already did its
+      // job, and sitting right below the now-visible form/Submit button
+      // reads as a redundant, confusing second "report" action.
+      toggleBtn.hidden = !formContainer.hidden;
     });
     (actionsRow || container).appendChild(toggleBtn);
     container.appendChild(formContainer);
 
+    this._buildProblematicForm(
+      formContainer,
+      tr,
+      entityId,
+      version,
+      allowHealthy,
+      myReason,
+      (formData, result) => {
+        onVoted?.("problematic", formData);
+        const reasonLabel = tr[_VOTE_REASON_LABEL_KEYS[formData.reason_category]];
+        showConfirmed(tr.community_vote_confirmed_problematic(reasonLabel, result.updated), formData);
+      },
+      null,
+      () => toggleBtn.dispatchEvent(new Event("click"))
+    );
+  }
+
+  // The reason/notes/link mini-form for a "problematic" vote, plus its
+  // submit wiring straight to update_manager/vote -- shared by
+  // _buildVoteControls' own inline toggle (Journey A/B, above) and
+  // _openReportDialog's own standalone view (the Updates tab's vote-nudge,
+  // below), the two different places this exact form actually shows up.
+  // onSubmitted(formData, result) only runs once that call actually
+  // succeeds; what happens next (an inline confirmation replacing the
+  // whole section, or closing a dedicated dialog) is each caller's own
+  // call, not this method's.
+  // actionsContainer (optional): where the submit button itself lands,
+  // separate from the rest of the form (container) -- null for
+  // _buildVoteControls' own inline toggle (the button stays right under
+  // the form, inside the same collapsible formContainer, unchanged);
+  // _openReportDialog instead hands its own dialog footer (slot="footer"),
+  // so Submit sits in the dialog's real footer area, not the page content.
+  // onCancel (optional): renders a Cancel button right next to Submit,
+  // found by /code-review, 2026-12-02 -- without it, a user who opens this
+  // form and changes their mind has no way back to the toggle button short
+  // of closing and reopening the whole dialog, discarding the draft either
+  // way. Omitted entirely wherever a caller has no sensible "back" action
+  // of its own to run.
+  _buildProblematicForm(container, tr, entityId, version, allowHealthy, myReason, onSubmitted, actionsContainer = null, onCancel = null) {
     if (!allowHealthy) {
       const intro = document.createElement("p");
       intro.className = "hint";
       intro.textContent = tr.community_report_intro;
-      formContainer.appendChild(intro);
+      container.appendChild(intro);
     }
 
     // Reason options limited to the three release-notes-knowable ones
-    // for Journey A (see this method's own docstring above) -- "broken
+    // for Journey A (see _buildVoteControls' own docstring) -- "broken
     // functionality" and "other" both require having actually run the
     // version, which Journey A's caller never has.
     const reasonOptions = (allowHealthy ? _JOURNEY_B_REASON_ORDER : _JOURNEY_A_REASON_ORDER).map((value) => ({
@@ -8013,7 +9952,7 @@ class UpdateManagerPanel extends HTMLElement {
       Object.assign(formData, e.detail.value);
       form.data = { ...formData };
     });
-    formContainer.appendChild(form);
+    container.appendChild(form);
 
     const submitBtn = document.createElement("ha-progress-button");
     submitBtn.appearance = "filled";
@@ -8024,17 +9963,143 @@ class UpdateManagerPanel extends HTMLElement {
           this._showToast(tr.community_vote_reason_required);
           throw new Error("reason_category required");
         }
-        const result = await submitVote("problematic", {
+        const result = await this._submitVote({
+          entity_id: entityId,
+          version,
+          verdict: "problematic",
           reason_category: formData.reason_category,
           notes: formData.notes || undefined,
           link: formData.link || undefined,
         });
-        onVoted?.("problematic", formData);
-        const reasonLabel = tr[_VOTE_REASON_LABEL_KEYS[formData.reason_category]];
-        showConfirmed(tr.community_vote_confirmed_problematic(reasonLabel, result.updated), formData);
+        onSubmitted(formData, result);
       })
     );
-    formContainer.appendChild(submitBtn);
+    (actionsContainer || container).appendChild(submitBtn);
+
+    if (onCancel) {
+      const cancelBtn = document.createElement("ha-button");
+      cancelBtn.appearance = "plain";
+      cancelBtn.size = "s";
+      cancelBtn.textContent = tr.community_vote_cancel;
+      cancelBtn.addEventListener("click", onCancel);
+      (actionsContainer || container).appendChild(cancelBtn);
+    }
+  }
+
+  // A minimal, standalone view in the shared dialog element -- just the
+  // entity/version being judged plus the real reason/notes/link form
+  // (_buildProblematicForm), no toggle needed since arriving here already
+  // means "report a problem". Content-swap, not a second, stacked dialog
+  // on top of the normal one: this panel reuses one single
+  // ha-adaptive-dialog throughout (see _ensureShell), and a real second
+  // dialog instance would need its own backdrop/focus handling built from
+  // scratch for no clear benefit here (HA's own frontend does support
+  // stacking dialogs, but only through its separate showDialog() manager,
+  // which this hand-built panel never uses). Built as its own callable
+  // method specifically so it can be reused from elsewhere later
+  // (Journey A's timeline, Journey B's History rows, both of which still
+  // use their own inline toggle today), not just the Updates tab's
+  // vote-nudge, its only caller for now. onVoted (optional) runs once the
+  // report actually succeeds, letting the caller clean up its own UI
+  // (the nudge removes itself) without this method needing to know
+  // anything about where it was opened from.
+  _openReportDialog(entityId, entry, onVoted = null) {
+    const tr = this._tr;
+    const dialog = this._dialogEl;
+    // Invalidates any in-flight async work tied to whatever the shared
+    // dialog element was last showing (the normal detail dialog's own
+    // release-notes/community-section fetches, see _openDetailDialog's
+    // own isDialogStale) -- the same reset _ensureShell's own "closed"
+    // listener already does for a real close, needed here too since this
+    // view replaces that content without ever going through that listener.
+    this._dialogEntityId = null;
+    this._dialogHistoryEntry = null;
+    dialog.innerHTML = "";
+
+    // The action itself, not the entity name -- the entity/jump is shown
+    // again, in full, right below (the same .dialog-header shape the real
+    // detail dialog's own header already uses, see below), so opening
+    // this view always answers "what am I reporting, and on what action"
+    // at a glance, not just one or the other.
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "dialog-title";
+    titleSpan.slot = "headerTitle";
+    titleSpan.textContent = tr.community_vote_problematic;
+    dialog.appendChild(titleSpan);
+
+    const body = document.createElement("div");
+    body.className = "card-content";
+
+    // The exact same .dialog-header/-info/-name/-identity classes the
+    // real detail dialog's own header already uses (_buildDialogHeaderShell) --
+    // a real entity is genuinely involved here, so literal class reuse
+    // applies this time, not just a matching recipe the way
+    // _buildUpdatesEmptyState's own dedicated classes do. Not built via
+    // that shell method directly: it always requires a statusBadgeEl,
+    // which has no equivalent here. -identity (small secondary text under
+    // the name) fits the version jump perfectly as-is, not repurposed.
+    // Not clickable, direct user feedback: unlike the nudge's own row,
+    // this is purely "what you're reporting on" context, not a navigation
+    // affordance.
+    const header = document.createElement("div");
+    header.className = "dialog-header";
+    const stateBadge = document.createElement("state-badge");
+    stateBadge.stateObj = entityState(this._hass, entityId);
+    header.appendChild(stateBadge);
+    const info = document.createElement("div");
+    info.className = "dialog-header-info";
+    const nameEl = document.createElement("div");
+    nameEl.className = "dialog-header-name";
+    nameEl.textContent = friendlyEntityName(this._hass, entityId);
+    info.appendChild(nameEl);
+    const jumpEl = document.createElement("div");
+    jumpEl.className = "dialog-header-identity";
+    jumpEl.textContent = formatVersionJump(entry.from_version, entry.to_version, entry.from_version_real, entry.to_version_real);
+    info.appendChild(jumpEl);
+    header.appendChild(info);
+    body.appendChild(header);
+
+    // Real footer (slot="footer"), not inline page content -- same
+    // mechanism _openDetailDialog's own actions row already uses for its
+    // Skip/Open update buttons.
+    const footer = document.createElement("div");
+    footer.slot = "footer";
+
+    // allowHealthy=true, myReason=null: same Journey B reason set as
+    // History's own already-installed entries (this always is one), and
+    // nothing to pre-fill -- the nudge only ever offers an entry with no
+    // my_verdict at all yet (see _buildUpdatesEmptyState's own scan).
+    this._buildProblematicForm(
+      body,
+      tr,
+      entityId,
+      entry.to_version,
+      true,
+      null,
+      (formData, result) => {
+        body.innerHTML = "";
+        footer.innerHTML = "";
+        const reasonLabel = tr[_VOTE_REASON_LABEL_KEYS[formData.reason_category]];
+        const confirmed = document.createElement("p");
+        confirmed.className = "dialog-community-confirmed";
+        confirmed.textContent = tr.community_vote_confirmed_problematic(reasonLabel, result.updated);
+        body.appendChild(confirmed);
+        body.appendChild(buildReasonItem(tr, formData));
+        onVoted?.();
+      },
+      footer,
+      () => {
+        dialog.open = false;
+      }
+    );
+
+    dialog.appendChild(body);
+    dialog.appendChild(footer);
+    // No 200ms pop-in delay the way _openDetailDialog's own open uses --
+    // that exists to cover async fetches (release notes, community
+    // verdict) landing right after open and shifting layout; this view
+    // has none, everything above renders synchronously.
+    dialog.open = true;
   }
 
   // "Update rules": plain and functional -- the earlier traffic-light
@@ -8294,6 +10359,28 @@ class UpdateManagerPanel extends HTMLElement {
         descriptionText: tr.field_whitelisted_entities_helper,
       })
     );
+
+    // Right under the never/always pair now, not at the end of this card
+    // anymore: same override relationship to the rules below as that
+    // pair has, so it reads better grouped with them. Own summary row
+    // plus picker modal still, not merged into whitelisted_entities' own
+    // dialog (two mismatched widget types read as bolted together, not
+    // one coherent thing). schema given explicitly: a free-text chip
+    // list (HA's own StringSelector, multiple: true), not an entity
+    // selector, since this is a list of trusted GitHub usernames, any
+    // one of whose healthy vote auto-installs a jump outright (see
+    // community_verdict.py's own aggregation). No validation against
+    // community-votes itself, purely a local, unverified username.
+    body.appendChild(
+      this._buildListSummary(tr, {
+        key: "trusted_voters",
+        headingText: tr.field_trusted_voters,
+        descriptionText: tr.field_trusted_voters_helper,
+        schema: [{ name: "trusted_voters", selector: { text: { multiple: true } } }],
+        countText: tr.trusted_voters_configured_count,
+      })
+    );
+
     body.appendChild(document.createElement("hr")).className = "divider";
 
     // ha-settings-row for every row here, same real HA settings-row
@@ -8324,6 +10411,26 @@ class UpdateManagerPanel extends HTMLElement {
     // per-size row belonging to the group above it.
     body.appendChild(document.createElement("hr")).className = "divider";
 
+    // New "Announcement" subsection label (direct user feedback,
+    // 2026-11-26): announce_hours never had one of its own before, just
+    // sitting between two dividers. Now grouped with the new AI
+    // entity-picker row below it, same subsection-label treatment as
+    // autoInstallRowsLabel above.
+    const announcementLabel = document.createElement("p");
+    announcementLabel.className = "subsection-label subsection-gap";
+    announcementLabel.textContent = tr.announcement_section_label;
+    body.appendChild(announcementLabel);
+
+    // Explains the concept the two rows below are both part of: on its
+    // own, announce_hours alone read as just "a notice delay", not "the window
+    // you (or the AI) still have to act in". Same .section-intro treatment
+    // every other subsection with real explaining to do already uses (e.g.
+    // scheduleHint above).
+    const announcementIntro = document.createElement("p");
+    announcementIntro.className = "section-intro";
+    announcementIntro.textContent = tr.announcement_section_intro;
+    body.appendChild(announcementIntro);
+
     // Same ha-settings-row shape as every other row on this page now
     // (2026-08-11, direct user feedback, "wees consistent" -- this field
     // was still on the older manually-drawn label+hint+ha-form pattern
@@ -8333,45 +10440,90 @@ class UpdateManagerPanel extends HTMLElement {
     // own description genuinely wraps here (confirmed against
     // ha-settings-row's own real source), no title-attribute fallback
     // needed.
-    body.appendChild(
-      this._buildSettingsRow(tr, {
-        headingText: tr.announce_hours_label,
-        descriptionText: tr.announce_hours_helper,
-        selector: { number: { min: 1, max: 336, mode: "box", unit_of_measurement: tr.announce_hours_unit } },
-        key: "announce_hours",
-      })
-    );
+    const announceHoursRow = this._buildSettingsRow(tr, {
+      headingText: tr.announce_hours_label,
+      descriptionText: tr.announce_hours_helper,
+      // min: 0, not 1: issue #19, 0 skips the notice and installs as
+      // soon as it's otherwise allowed (announcer.py's own decide_action).
+      selector: { number: { min: 0, max: 336, mode: "box", unit_of_measurement: tr.announce_hours_unit } },
+      key: "announce_hours",
+    });
+    body.appendChild(announceHoursRow);
 
-    // Same divider treatment as every other subsection boundary now
-    // (direct user feedback, 2026-08-11) -- trusted voters is its own
-    // concern (overriding your own rules for one person's vote), separate
-    // from the per-size rows above it. The never/always lists themselves
-    // moved to the top of this card, see this method's own opening comment.
-    body.appendChild(document.createElement("hr")).className = "divider";
-
-    // Now a summary row + its own picker modal, same pattern as the never/
-    // always auto-update pair above (_buildListSummary/_openListModal).
-    // schema given explicitly here: selector: { text: { multiple: true } },
-    // HA's own native way to collect a free-text list as chips (verified
-    // against home-assistant/frontend's real StringSelector type, stable
-    // tag 20260624.6, not guessed), overriding _openListModal's own
-    // entity-selector default entirely: this is wanting a specific person's
-    // healthy verdict to always trigger auto-install regardless of your
-    // own rules, then asking whether more than one person could be trusted
-    // at once (yes, a list, see community_verdict.py's own aggregation:
-    // any trusted problematic vote wins outright, else any trusted healthy
-    // vote does). No validation against community-votes itself: purely a
-    // local, unverified username string (see const.py's own
-    // CONF_TRUSTED_VOTERS note).
-    body.appendChild(
-      this._buildListSummary(tr, {
-        key: "trusted_voters",
-        headingText: tr.field_trusted_voters,
-        descriptionText: tr.field_trusted_voters_helper,
-        schema: [{ name: "trusted_voters", selector: { text: { multiple: true } } }],
-        countText: tr.trusted_voters_configured_count,
-      })
-    );
+    // AI safety check entity-picker (direct user feedback, 2026-11-26).
+    // Optional, never pre-filled (see its own key's default in _loadAll,
+    // null until a user picks one by hand), disabled whenever
+    // announce_hours is 0, since that already means no cancel-window for
+    // anyone (issue #19), the AI included. No ai_task entity at all in
+    // this HA instance shows a plain hint instead of a selector no one
+    // could ever use, a clear error instead of a silently broken control.
+    const hasAiTaskEntity = Object.keys(this._hass.states).some((id) => id.startsWith("ai_task."));
+    if (hasAiTaskEntity) {
+      // narrow (direct user feedback, 2026-11-26, confirmed live on a real
+      // phone-width screenshot): every other row through _buildSettingsRow
+      // has always had a narrow control of its own (a switch, a number
+      // box, see this card's own --settings-row-prefix-flex comment further
+      // down for why that 75/25 split was tuned around exactly that), so
+      // this is the first row wide enough (an entity selector, especially
+      // once it holds a chip) to actually overflow .content and overlap
+      // the heading/description instead of just sitting a bit snug.
+      // ha-settings-row's own real source (home-assistant/frontend,
+      // confirmed directly) has exactly one built-in answer for this: its
+      // `narrow` property, which stacks prefix above content instead of
+      // splitting them side by side. Nothing sets it automatically, a
+      // consumer has to. this._narrow is this panel's own real, HA-
+      // provided narrow-viewport signal (see its own narrow setter further
+      // up), not a new one invented for this.
+      const buildAiRow = (disabled) => {
+        const row = this._buildSettingsRow(tr, {
+          headingText: tr.ai_safety_check_entity_label,
+          descriptionText: tr.ai_safety_check_entity_helper,
+          selector: { entity: { filter: { domain: "ai_task" } } },
+          key: "ai_safety_check_entity_id",
+          disabled,
+          disabledReason: tr.ai_safety_check_entity_disabled_reason,
+        });
+        row.narrow = this._narrow;
+        // ha-settings-row's own [narrow] state also draws its own
+        // border-top (confirmed against its real source, the same pass
+        // that found the narrow property itself), meant for its usual
+        // case: a genuinely separate settings row of its own further down
+        // a long list, not a control stacked under its own label/
+        // description right below the row above it. Direct user feedback,
+        // 2026-11-26: read as an unwanted divider between Announcement
+        // notice and this row. --divider-color is the one and only thing
+        // that border reads from (confirmed against the same real
+        // source), so overriding it locally, just for this row, removes
+        // exactly that line without touching ha-settings-row's divider
+        // anywhere else on the page.
+        row.style.setProperty("--divider-color", "transparent");
+        return row;
+      };
+      let currentAiRow = buildAiRow(this._formData.announce_hours === 0);
+      body.appendChild(currentAiRow);
+      // Live recompute, same wiring precedent as _buildGeneralCard's own
+      // description-on-value-changed listener. This card doesn't rebuild
+      // its whole form on every change, so disabled/disabledReason has to
+      // be reapplied by hand (a fresh row, swapped in via replaceWith)
+      // rather than falling out of a full-form rebuild the way it would on
+      // package-tracker-card.js's own editor. currentAiRow itself is
+      // reassigned each time, not just read once into a closure: replaceWith
+      // on a now-detached old row would otherwise be a silent no-op on
+      // every change after the first.
+      const announceHoursControl = announceHoursRow.querySelector("ha-selector");
+      if (announceHoursControl) {
+        announceHoursControl.addEventListener("value-changed", (e) => {
+          const rebuilt = buildAiRow(Number(e.detail.value) === 0);
+          currentAiRow.replaceWith(rebuilt);
+          currentAiRow = rebuilt;
+        });
+      }
+    } else {
+      const noAiTaskHint = document.createElement("p");
+      noAiTaskHint.className = "hint";
+      noAiTaskHint.textContent = tr.ai_safety_check_no_entity_hint;
+      body.appendChild(noAiTaskHint);
+    }
 
     card.appendChild(body);
     return card;
@@ -8473,22 +10625,25 @@ class UpdateManagerPanel extends HTMLElement {
          special-casing here at all. */
       .content--groups .loading, .content--form .loading, .content--list .loading { padding: 0; }
       ha-list-base { display: block; }
-      /* Confirmed against ha-config-updates.ts's real static styles: without
-         this, the "start" slot's own layout box doesn't actually match
-         state-badge's real, hardcoded 40x40px size (see state-badge.ts),
-         so the icon rendered inside it wasn't vertically centered. */
-      ha-list-item-button { --md-list-item-leading-icon-size: 40px; }
-      /* Found live, 2026-08-11, direct user feedback: even with the fix
-         above, this slot's own box (md-list-item's internal layout stretches
-         it to the row's full height, 46px, not just the 40px icon-size
-         variable) still didn't match state-badge's fixed 40x40 -- e.g. a
-         genuine entity picture/logo, not just an mdi icon, sat pinned to
-         the top of that taller box instead of centered in it. HA's own
-         reference CSS (ha-config-updates.ts) has this exact same gap, just
-         apparently unnoticed there. Pinning the height to match
-         state-badge's own real size directly, rather than centering within
-         the extra 6px, removes the mismatch outright instead of working
-         around it. */
+      /* Found live, 2026-08-11, direct user feedback: this slot's own box
+         (its internal layout used to stretch it to the row's full height,
+         46px, not state-badge's own real, hardcoded 40x40px size, see
+         state-badge.ts) didn't match otherwise -- e.g. a genuine entity
+         picture/logo, not just an mdi icon, sat pinned to the top of that
+         taller box instead of centered in it. HA's own reference CSS
+         (ha-config-updates.ts) has this exact same gap, just apparently
+         unnoticed there. Pinning the height to match state-badge's own
+         real size directly, rather than centering within the extra 6px,
+         removes the mismatch outright instead of working around it. This
+         used to need a second rule alongside it (--md-list-item-leading-icon-size
+         on ha-list-item-button, matching the slot's own box to that same
+         40px first) -- removed 2026.11: ha-md-list-item (and every
+         --md-list-item-* property with it) was removed from HA's own
+         frontend that release (contributors.home-assistant.io/blog,
+         "Frontend component updates in 2026.11"), already acknowledged
+         back in 2026-08-11 as insufficient on its own anyway (see this
+         same comment's own history) -- this one rule already did the real
+         work by itself. Not yet live-verified against 2026.11 itself. */
       div[slot="start"] { position: relative; height: 40px; }
       .row-end { display: flex; align-items: center; gap: var(--ha-space-2, 8px); }
       /* _buildTimerPill, a real ha-badge now (see its own comment). Not a
@@ -8523,6 +10678,16 @@ class UpdateManagerPanel extends HTMLElement {
         --badge-color: var(--ha-color-on-warning-normal);
         color: var(--ha-color-on-warning-normal);
       }
+      /* addDetailWithIcon's own optional variant (the timeline's community
+         verdict/other-jump lines): the exact same two tokens as
+         .timer-pill-healthy/-problematic above, tinting just the icon, not
+         the line's own text (still .step-detail's neutral secondary-text-
+         color). Direct user feedback, 2026-11-29: this icon's shape alone
+         (verdictIcon's alert vs. thumb-up) already matched the row badge's
+         own icon, but with no color of its own it still read as unrelated
+         to that badge at a glance. */
+      .verdict-icon-healthy { color: var(--ha-color-on-success-normal); }
+      .verdict-icon-problematic { color: var(--ha-color-on-warning-normal); }
       /* _buildListRow's own statusIcon/statusText trailing state (see that
          method's own comment) -- a full replacement for the pill+chevron,
          not a variant of .timer-pill: that pill is sized for a short
@@ -8568,18 +10733,29 @@ class UpdateManagerPanel extends HTMLElement {
          .page-header shares this exact rule too (2026-08-12) -- it's not
          a card, but it sits in this same flex column above them and reads
          oddly wider than every card underneath it otherwise. */
-      .settings-cards ha-card, .settings-cards .page-header { width: 100%; max-width: 600px; margin: 0 auto; }
-      /* Same "Update Manager vX.Y.Z" link this project's own sibling
-         Lovelace cards already put at the bottom of their editor --
+      .settings-cards ha-card, .settings-cards .page-header, .settings-cards .settings-footer {
+        width: 100%; max-width: 600px; margin: 0 auto;
+      }
+      /* "Copy settings" and the same "Update Manager vX.Y.Z" link this
+         project's own sibling Lovelace cards already put at the bottom of
+         their editor, centered side by side with a plain dot between
+         them, direct user feedback, 2026-11-28 (not left/right split: a
+         debug aid, not something meant to stand out from that link).
          .settings-cards' own flex gap above already gives this the same
          24px breathing room from the last card as every other section, so
-         unlike the compact editor version this doesn't need its own
-         border-top divider on top of that. */
-      .settings-cards .version-link {
-        display: block; text-align: center; text-decoration: none;
-        font-size: var(--ha-font-size-s, 13px); color: var(--secondary-text-color);
+         this doesn't need its own border-top divider on top of that. */
+      .settings-footer { display: flex; align-items: center; justify-content: center; gap: 8px; }
+      .settings-footer-separator { font-size: var(--ha-font-size-s, 13px); color: var(--secondary-text-color); }
+      .settings-cards .version-link, .settings-footer-copy-btn {
+        text-decoration: none; font-size: var(--ha-font-size-s, 13px); color: var(--secondary-text-color);
       }
-      .settings-cards .version-link:hover { text-decoration: underline; }
+      .settings-cards .version-link:hover, .settings-footer-copy-btn:hover { text-decoration: underline; }
+      /* Same muted text, not a real <button>'s own default chrome, see
+         _buildSettingsFooter's own comment for why this reuses
+         .version-link's look instead of ha-button's. */
+      .settings-footer-copy-btn {
+        background: none; border: none; padding: 0; margin: 0; font-family: inherit; cursor: pointer;
+      }
       ha-card { margin: 0; }
       .card-content { padding: 0 16px 16px; display: flex; flex-direction: column; }
       .card-content > *:not(:first-child) { margin-top: 16px; }
@@ -8676,6 +10852,10 @@ class UpdateManagerPanel extends HTMLElement {
       /* _openListModal's own form, right after this same .hint. See its
          own comment for why this gap is needed here specifically. */
       .list-modal-form { margin-top: var(--ha-space-4, 16px); }
+      /* _openAiCheckReasonModal's own "Try again" button, right after that
+         same .hint -- same gap, same reasoning: butted directly against
+         the reason text otherwise, direct user feedback, 2026-12-03. */
+      .ai-check-retry-btn { margin-top: var(--ha-space-4, 16px); }
       /* A manually-drawn field label (see _buildAutoInstallCard), for a
          field whose own ha-form label had to be suppressed so a hint
          could sit between it and its control. Normal weight, not bold/
@@ -8725,6 +10905,10 @@ class UpdateManagerPanel extends HTMLElement {
          adding a margin-bottom here too would have doubled the gap below
          instead of matching the one above. */
       .divider { border: none; border-top: 1px solid var(--ha-color-border-neutral-quiet); margin: 0; }
+      /* Same dimmed/non-interactive convention package-tracker-card.js/
+         slideshow-card.js's own .srow-disabled already uses, see
+         _buildSettingsRow's own disabled/disabledReason comment. */
+      .settings-row-disabled { opacity: .45; pointer-events: none; }
       /* Real body text for a card's own main explanation, not .hint's
          smaller secondary style (2026-08-11, direct user feedback
          researching real HA patterns against cloud-remote-pref.ts/
@@ -8858,6 +11042,97 @@ class UpdateManagerPanel extends HTMLElement {
          (see _buildHistoryList) reuses this same class/markup shape, not
          just the Updates tab's. */
       .no-updates { padding: 16px; }
+      /* The Updates tab's own two empty states (_buildUpdatesEmptyState):
+         same visual recipe as the detail dialog's own .dialog-header --
+         big centered icon, bold title, text below -- its own dedicated
+         classes, not literally shared ones (that header's real markup is
+         built around a live entity's state-badge, which doesn't apply
+         here at all). */
+      .empty-state-header {
+        display: flex; flex-direction: column; align-items: center; text-align: center;
+        gap: var(--ha-space-2, 8px); padding: var(--ha-space-6, 24px) var(--ha-space-4, 16px);
+      }
+      .empty-state-icon { --mdc-icon-size: 48px; color: var(--ha-color-on-success-normal); }
+      .empty-state-title {
+        color: var(--primary-text-color);
+        font-size: var(--ha-font-size-xl, 20px); font-weight: var(--ha-font-weight-bold, 700);
+      }
+      /* Same values as .hint elsewhere in this file, not a new size of its
+         own -- this is that same secondary, de-emphasized role, just
+         centered here instead of left-aligned. */
+      .empty-state-text {
+        color: var(--secondary-text-color); font-size: var(--ha-font-size-s, 13px);
+        line-height: 1.4; max-width: 400px;
+      }
+      /* The vote-nudge section underneath (same method): a plain heading
+         (.history-section-heading, the same class the History tab's own
+         "Today"/"This week" headings use) plus a real History-row-shaped
+         card, not another ha-card wrapping the whole section -- same
+         600px width cap as every other card on this tab, applied to this
+         wrapper itself since it's a plain div the existing per-ha-card
+         selector above doesn't reach. */
+      /* Own trailing margin-bottom, same token the shared ha-card/ha-alert
+         rule above gives every other card -- this page's own trailing
+         space always comes from whatever its own actual last element is
+         (see that rule's own comment), and a plain div here doesn't match
+         that selector at all (ha-card/ha-alert only). */
+      .vote-nudge-section { max-width: 600px; margin: 0 auto var(--ha-space-6, 24px); }
+      .vote-nudge-section ha-card { width: 100%; }
+      /* The shared .update-groups-outer ha-list-base rule further below
+         (margin-bottom: 8px, meant for the normal Updates-tab list rows)
+         still applies here too -- this card's own list is one more
+         descendant of .update-groups-outer. Zeroed here specifically:
+         left in place, it stacked with .vote-nudge-actions' own top
+         padding below for a visibly bigger gap than intended. */
+      .vote-nudge-section ha-list-base { margin-bottom: 0; }
+      /* Part of the row's own card (see _renderVoteNudgeCandidate), not a
+         sibling below it -- its own padding since it's not using the
+         .card-content class (that'd be zeroed by .update-groups-outer
+         .card-content above, same reasoning _buildUpdatesEmptyState's own
+         nudgeBody already ran into). Almost no top padding on purpose,
+         full padding on the rest -- direct user feedback: this row+buttons
+         pair should read as one unit, not two separately-spaced blocks. */
+      .vote-nudge-actions {
+        display: flex; align-items: center; gap: var(--ha-space-2, 8px);
+        /* Bottom padding tightened from the original --ha-space-4 (16px):
+           this row is no longer the card's own last element now that
+           .vote-nudge-skip follows it, that breathing room belongs at the
+           true bottom now, not stacked again on top of .vote-nudge-skip's
+           own padding too. */
+        padding: var(--ha-space-1, 4px) var(--ha-space-4, 16px) var(--ha-space-2, 8px);
+      }
+      /* Each button fills half the row (flex: 1), icon-only, no visible
+         label -- a real label on each made these too big; see
+         _renderVoteNudgeCandidate's own comment for why icon-only instead.
+         --ha-space-1: 0 specifically neutralizes ha-button's own real
+         source (verified against @home-assistant/webawesome's
+         button.styles.js): slot[name="start"]::slotted(*) always adds
+         margin-inline-end using this exact token, meant as the gap before
+         a label -- with no label at all, that leftover margin visibly
+         pushed the icon off from the base .button's own already-centered
+         (justify-content: center) layout. Set here, not ::part(start):
+         ha-progress-button's own template never exportparts its inner
+         ha-button (confirmed against its real source), so no ::part()
+         chain reaches that deep from outside either component; a plain
+         custom property is the only thing that actually cascades through
+         both shadow boundaries down to it. */
+      .vote-nudge-actions ha-progress-button,
+      .vote-nudge-actions ha-button {
+        flex: 1;
+        --ha-space-1: 0px;
+      }
+      /* Its own full-width row under .vote-nudge-actions, not one of its
+         flex children -- a text-labeled "Skip" at half-width next to two
+         icon-only buttons would read as oddly unbalanced. No top padding
+         of its own (the --ha-space-2 above it, on .vote-nudge-actions' own
+         now-tightened bottom, is the only gap between the two rows); the
+         full --ha-space-4 card-bottom breathing room moved here instead,
+         since this is now the card's real last element. */
+      .vote-nudge-skip {
+        display: block;
+        width: 100%;
+        padding: 0 var(--ha-space-4, 16px) var(--ha-space-4, 16px);
+      }
 
       /* History tab: one outlined ha-card per entry (see _buildHistoryList),
          same 600px width as the Updates/Settings cards above, grouped under
@@ -9031,16 +11306,17 @@ class UpdateManagerPanel extends HTMLElement {
       .community-reason-item .dialog-community-verdict-line {
         font-size: var(--ha-font-size-s, 13px); color: var(--secondary-text-color);
       }
-      /* Inside a timeline step, match .step-detail-icon's smaller icon/gap
-         instead of this rule's own bigger one (tuned for the standalone
-         Community section) -- found live, 2026-10-17, direct user feedback. */
-      .step-content .community-reason-item .dialog-community-verdict-line {
-        gap: var(--ha-space-1, 4px);
-      }
-      .step-content .community-reason-item .dialog-community-verdict-line ha-svg-icon {
-        --mdc-icon-size: 16px;
-      }
-      .step-content .community-reason-item > .hint { margin-left: 20px; }
+      /* The timeline's own list of several reasons (buildReasonList), a
+         real <ul>, native bullet markers instead of a repeated alert icon
+         per line (see that function's own comment, direct user feedback,
+         2026-11-29). Lives inside .step-detail-icon-content (its own flex
+         column, see that class), so it already lines up under the
+         sentence text and inherits .step-detail's own font-size/color,
+         no margin/size/color of its own needed here, only the bullet's
+         own left padding and spacing between several reasons. */
+      .step-content .community-reason-list { margin: 0; padding-left: var(--ha-space-5, 20px); }
+      .step-content .community-reason-list li:not(:first-child) { margin-top: var(--ha-space-2, 8px); }
+      .step-content .community-reason-list li > .hint { margin-top: var(--ha-space-1, 4px); }
       .dialog-vote { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ha-space-2, 8px); }
       .dialog-vote > div { width: 100%; }
       /* :not(:first-child), not an unconditional margin-top -- found live,
@@ -9175,6 +11451,15 @@ class UpdateManagerPanel extends HTMLElement {
          own compact name/status stack), its own exposed custom property,
          not a shadow-DOM override fight. */
       .dialog-header-status { --ha-badge-size: 28px; }
+      /* A genuine Zigbee device's own manufacturer/model (or, when that's
+         already said by the name itself, a plain "Zigbee2MQTT" link
+         instead, see _buildDeviceIdentityLine's own top comment), small
+         secondary-text either way, not competing with the real title
+         above it. The clickable variant only ever differs by color/
+         underline, same link convention ha-markdown's own real anchors
+         already use elsewhere in this panel, not a one-off treatment. */
+      .dialog-header-identity { color: var(--secondary-text-color); font-size: var(--ha-font-size-s, 13px); }
+      .dialog-header-identity-link { color: var(--primary-color); text-decoration: underline; cursor: pointer; }
       /* The update-detail dialog's own timeline (_buildTimeline), replacing
          the old readyAlert/statusAlert/heldBackAlert stack -- .step/.step-
          start/.step-icon/.step-line/.step-content and the rules below are
@@ -9270,6 +11555,36 @@ class UpdateManagerPanel extends HTMLElement {
          still a .step-detail), only icon+gap layout is added here. */
       .step-detail-icon { display: flex; align-items: center; gap: var(--ha-space-1, 4px); }
       .step-detail-icon ha-svg-icon { --mdc-icon-size: 16px; flex-shrink: 0; }
+      /* addDetailWithIcon's own text wrapper, a flex column, so a caller
+         can append further block content (addCommunityDetail's own
+         buildReasonList) right after the text and have it line up under
+         that text by construction, not via a margin guessed to match the
+         icon's width (direct user feedback, 2026-11-29, a fragile fix
+         this replaces outright). Icon aligned to the top of this column,
+         not vertically centered across however tall it grows once a list
+         is inside it, scoped by :has() so addDetailWithInfoButton's own
+         single-line span+button row (same .step-detail-icon class, never
+         has this wrapper) keeps its own center alignment untouched. */
+      .step-detail-icon:has(> .step-detail-icon-content) { align-items: flex-start; }
+      .step-detail-icon-content { display: flex; flex-direction: column; gap: var(--ha-space-1, 4px); }
+      /* xs, next to 13px .step-detail text, not ha-icon-button's own
+         default 48px touch target. --mdc-icon-button-size (tried first)
+         is a dead property on this real component, confirmed against
+         its real current source: ha-icon-button now wraps ha-button, and
+         reads --ha-icon-button-size instead (--mdc-icon-button-size isn't
+         read anywhere in it at all), so the 48px default silently stayed
+         in effect, leaving a lot of empty space above/below the row's own
+         text, confirmed live 2026-11-27. --ha-icon-button-padding-inline
+         zeroed too, its own separate horizontal-only padding hook, same
+         real source. --mdc-icon-size stays: that one genuinely is read by
+         ha-svg-icon itself (confirmed live by the line above this one,
+         already working), a different component from ha-icon-button. */
+      .step-detail-info-button {
+        --ha-icon-button-size: 20px;
+        --ha-icon-button-padding-inline: 0;
+        --mdc-icon-size: 16px;
+        flex-shrink: 0;
+      }
       /* This step's own shared action row (getActionsRow) -- its own
          primary action (Force ready/Unskip/Cancel) plus, when present, the
          report/update-report toggle (_buildVoteControls's own toggleBtn,

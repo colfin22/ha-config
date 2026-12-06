@@ -7,6 +7,7 @@ from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
+from homeassistant.util import dt as dt_util
 
 from .community_verdict import CommunityVerdictManager
 from .const import (
@@ -20,6 +21,7 @@ from .const import (
     EVENT_INSTALLED,
 )
 from .coordinator import (
+    FIRMWARE_SUBMISSION_RECENT_INSTALL_WINDOW,
     UpdateManagerCoordinator,
     excluded_entities_from_options,
     rules_from_options,
@@ -28,16 +30,19 @@ from .coordinator import (
     whitelisted_entities_from_options,
 )
 from .device import device_info as update_manager_device_info
+from .firmware_version_registry import FirmwareVersionManager
 from .github_auth import GitHubAuthManager
-from .hacs_identity import corrected_release_url
 from .install_log import InstallLog
 from .install_manager import InstallManager, auto_install_rules_from_options
 from .my_votes import MyVotesManager
 from .panel import async_register_update_manager_panel
 from .rollout_manager import RolloutManager
 from .runtime_data import UpdateManagerConfigEntry, UpdateManagerData
+from .semver import classify_version_size
 from .services import async_setup_services
 from .staging_skip import StagingSkipManager
+from .vendor_fallback_urls import release_url_for_entity
+from .voter_stats import VoterStatsManager
 from .websocket_api import async_apply_options, async_setup_websocket_api
 
 PLATFORMS: list[str] = ["sensor", "switch"]
@@ -194,6 +199,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     # Same reasoning again: needs only hass, read by websocket_api.py's own
     # verdict_for_version handler, written by its vote handler.
     my_votes_manager = MyVotesManager(hass)
+    # Same reasoning again: needs only hass, read by websocket_api.py's own
+    # new voter_stats handler, direct user feedback, 2026-11-27.
+    voter_stats_manager = VoterStatsManager(hass)
+    # Same community_verdict_manager precedent again: needs only hass, the
+    # coordinator takes a reference to it (synchronous peek during its own
+    # bulk scan, same as community_verdict_manager).
+    firmware_version_manager = FirmwareVersionManager(hass)
+    # Constructed before the coordinator below (moved up from right after
+    # it, 2026-11-25): the coordinator's own periodic self-healing retry
+    # for a firmware-version submission needs a way to ask "which entities
+    # installed something recently", and install_log.py's own
+    # entity_ids_installed_since is the only place that fact lives at all.
+    install_log = InstallLog(hass)
     coordinator = UpdateManagerCoordinator(
         hass,
         rules,
@@ -201,8 +219,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
         community_verdict_manager,
         schedule_from_options(options),
         whitelisted_entities_from_options(options),
+        firmware_version_manager=firmware_version_manager,
+        github_auth_manager=github_auth_manager,
+        recent_install_entity_ids_provider=lambda: install_log.entity_ids_installed_since(
+            dt_util.utcnow() - FIRMWARE_SUBMISSION_RECENT_INSTALL_WINDOW
+        ),
     )
-    install_log = InstallLog(hass)
     # Constructed before InstallManager/StagingSkipManager: both take a
     # reference to it (see rollout_manager.py's own docstring: gates every
     # install dispatch, and staging_skip.py hides a queued entry the same
@@ -217,6 +239,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     # why this is a setter/callback rather than a constructor argument on
     # either side (avoids an import cycle between the two modules).
     rollout_manager.set_recently_executed_setter(install_manager.mark_recently_executed)
+    # Same reasoning again: coordinator.py's own periodic self-healing
+    # recheck retries a "failed" AI safety check too now (direct user
+    # feedback, 2026-11-27), see its own set_retry_failed_ai_checks
+    # docstring.
+    coordinator.set_retry_failed_ai_checks(install_manager.async_retry_missing_ai_checks)
+    # Same reasoning again, see coordinator.py's own set_backfill_real_versions
+    # docstring: an already-logged History entry's own from/to real firmware
+    # version is now also backfilled on every periodic recheck, not just a
+    # manual refresh click.
+    coordinator.set_backfill_real_versions(install_log.async_backfill_real_versions)
     # Same reasoning, see rollout_manager.py's own set_failure_handler
     # docstring: a queued entry's install can fail too, once this module is
     # the one dispatching it, and it needs the exact same cleanup/
@@ -292,12 +324,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     # can't just join coordinator.async_start()'s own gather further down):
     # fetching the manifest.json version has no ordering dependency on
     # anything else at all, so it's free to run concurrently with them.
-    _, _, _, integration = await asyncio.gather(
+    # firmware_version_manager joins this same group for the identical
+    # community_verdict_manager reason: coordinator.py's own bulk scan peeks
+    # its cache synchronously too.
+    _, _, _, integration, _ = await asyncio.gather(
         install_log.async_load(),
         community_verdict_manager.async_load(),
         install_manager.async_load(),
         async_get_integration(hass, DOMAIN),
+        firmware_version_manager.async_load(),
     )
+    coordinator.set_integration_version(str(integration.version))
 
     @callback
     def _on_install(entity_id: str, old_version: str, new_version: str, new_state: State, retroactive: bool) -> None:
@@ -381,34 +418,100 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
         # (2026-11-09, see this function's own comment on "manual" vs
         # "external" below). Used to default to "manual" instead, back when
         # "external" still carried that stronger, wrong implication.
+        # Whether this is a dispatch this project's own panel genuinely
+        # requested, not just one install_method happens to label "manual"
+        # via the looser, unconfirmed context.user_id fallback, nor even
+        # one was_manually_requested itself found a record for: that record
+        # also matches an install Home Assistant's own native more-info
+        # dialog dispatched (note_external_install_request's own wildcard
+        # entry, see was_manually_requested's own docstring), which this
+        # project never actually controlled the backup flag for. See
+        # install_log.py's own backup_used docstring for why that
+        # distinction matters.
+        dispatched_via_panel = False
         if context is not None:
             install_method = "auto"
-        elif retroactive:
-            install_method = "external"
         else:
-            requested, _ = rollout_manager.was_manually_requested(entity_id, new_version)
-            install_method = "manual" if requested or new_state.context.user_id else "external"
+            # was_manually_requested's own record now survives a restart
+            # (2026-11-10, see rollout_manager.py's own _recently_manual
+            # comment), so it's worth checking even here: Home Assistant
+            # Core's own update is the prime retroactive case (it always
+            # restarts itself to finish), and pressing Install/Update All
+            # for it is exactly the kind of request this record exists to
+            # remember past that restart. new_state.context.user_id is
+            # still never trusted for a retroactive transition though (see
+            # this function's own comment above): a moment with no
+            # guaranteed relationship to when the install actually
+            # happened can't tell a genuine recent context from a stale
+            # leftover one.
+            requested, _, dispatched_via_panel = rollout_manager.was_manually_requested(entity_id, new_version)
+            install_method = "manual" if requested or (not retroactive and new_state.context.user_id) else "external"
         cached = coordinator.cache.get(entity_id)
-        hass.async_create_task(
-            install_log.async_log_install(
+        available_since_from_cache = cached.get("available_since") if cached else None
+        # Same "cache already has the right value, read it synchronously
+        # before the recompute" reasoning as available_since_from_cache just
+        # above -- whatever's already known at this exact moment, never
+        # retroactively backfilled later if a real string becomes known
+        # only afterward (see install_log.py's own docstring for that
+        # scope decision). old_version/new_version are this entity's own
+        # from/to, matching cached's own installed_version_real (the
+        # version just left behind) / latest_version_real (the version just
+        # installed, if its real string happened to already be known).
+        from_version_real = cached.get("installed_version_real") if cached else None
+        to_version_real = cached.get("latest_version_real") if cached else None
+
+        async def _async_log_install() -> None:
+            # Live transition: coordinator.cache already has the right
+            # available_since (this listener fires before cache's own
+            # recompute, see this function's own opening comment), so the
+            # synchronous read above is already correct and this never
+            # needs the async fallback below. A retroactive install's own
+            # cache entry has just been rebuilt from scratch after the
+            # restart though, with no available_since in it yet. Found by
+            # review, 2026-11-10: the persisted store behind
+            # coordinator._async_get_available_since (unlike coordinator.cache,
+            # it survives a restart intact) still knows it, so fall back
+            # to that instead of logging this field blank for every
+            # retroactively-detected install (Home Assistant Core chief
+            # among them, since it always restarts itself to finish).
+            available_since = available_since_from_cache
+            # Corrected for Core the same way coordinator.py's own cache
+            # already is, see release_url_for_entity's own docstring.
+            # Computed once here, reused below for the History entry's own
+            # release_url too, rather than redoing the same lookup twice.
+            corrected_release_url = release_url_for_entity(hass, entity_id, new_state.attributes.get("release_url"), new_version)
+            if available_since is None and retroactive:
+                # Same size coordinator.py's own _async_cache_active derives
+                # for a live transition (see that method's own comment):
+                # _async_get_available_since needs it to know whether this
+                # retroactive jump is itself a new, bigger risk or still
+                # covered by whatever max_size was already anchored.
+                size = classify_version_size(
+                    old_version, new_version, known_prerelease=coordinator._known_prerelease(corrected_release_url, new_version)
+                )
+                since = await coordinator._async_get_available_since(entity_id, new_version, size)
+                available_since = since.isoformat()
+            await install_log.async_log_install(
                 entity_id,
                 old_version,
                 new_version,
-                # Corrected for Core the same way coordinator.py's own cache
-                # already is -- see corrected_release_url's own docstring.
                 # A History entry's own release_url is captured once, right
                 # here, and never revisited, so getting this right at
                 # logging time matters even more than for the live cache:
                 # there's no later recompute to fix a wrong value.
-                release_url=corrected_release_url(entity_id, new_state.attributes.get("release_url"), new_version),
+                release_url=corrected_release_url,
                 supported_features=new_state.attributes.get("supported_features", 0),
                 install_method=install_method,
+                dispatched_via_panel=dispatched_via_panel,
                 auto_install_reason=reason,
                 trusted_voter_usernames=trusted_voter_usernames,
                 announced_at=announced_at,
-                available_since=cached.get("available_since") if cached else None,
+                available_since=available_since,
+                from_version_real=from_version_real,
+                to_version_real=to_version_real,
             )
-        )
+
+        hass.async_create_task(_async_log_install())
         # See const.py's own EVENT_ANNOUNCED docstring for the events
         # design overall. Fired for every completed install, auto or
         # manual alike -- same "this is the one unified place an install
@@ -440,6 +543,38 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     # async_log_install would append to (and then save) an empty in-memory
     # list, silently wiping out every previously-logged install.
     coordinator.async_add_install_listener(_on_install)
+
+    @callback
+    def _on_install_check_firmware_version(
+        entity_id: str, old_version: str, new_version: str, new_state: State, retroactive: bool
+    ) -> None:
+        # Separate listener, not folded into _on_install above: a genuinely
+        # different concern (community-votes submission, not this
+        # project's own install_log/notifications), same "add a listener,
+        # don't grow the existing one" reasoning async_add_install_listener
+        # already supports several of. Fires for a retroactive (restart-
+        # detected) completion too, same as _on_install itself -- a Zigbee
+        # device's own install never actually needs a restart to finish,
+        # so this case is rare here, but harmless either way.
+        #
+        # Captured synchronously, same "cache already has the right value,
+        # read it before the recompute" reasoning as _on_install's own
+        # from_version_real just above (this listener fires before cache's
+        # own recompute too) -- old_version's own real string, if already
+        # known, passed through so the submission check can tell a
+        # genuinely new real version apart from Zigbee2MQTT's own stuck
+        # sw_version simply repeating what it already reported for
+        # old_version, even on this model's very first-ever submission
+        # (when the shared table alone would have nothing yet to catch
+        # that against, see async_check_firmware_version_submission's own
+        # docstring).
+        cached = coordinator.cache.get(entity_id)
+        old_version_real = cached.get("installed_version_real") if cached else None
+        hass.async_create_task(
+            coordinator.async_check_firmware_version_submission(entity_id, old_version, old_version_real)
+        )
+
+    coordinator.async_add_install_listener(_on_install_check_firmware_version)
 
     async def _async_apply_entity_rename(old_entity_id: str, new_entity_id: str) -> None:
         """Relabels every persisted/live entity_id reference this
@@ -487,14 +622,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
 
     @callback
     def _on_entity_registry_updated(event) -> None:
+        action = event.data.get("action")
+        entity_id = event.data["entity_id"]
+        if action == "remove" and entity_id.startswith("update.") and entity_id in coordinator.cache:
+            # Reacts immediately to the registry's own authoritative removal
+            # event, rather than waiting for coordinator.py's own periodic
+            # recheck (up to _RECHECK_INTERVAL stale, 15 minutes) to notice
+            # the same thing -- found by /code-review, 2026-12-02. Still not
+            # a replacement for that periodic sweep (see
+            # async_prune_removed_entities's own docstring, issue #20): this
+            # one event, like the live state_changed one it already layers
+            # on top of, can itself still be missed, so the periodic sweep
+            # stays as the self-healing backstop for whatever either of
+            # these ever drops.
+            hass.async_create_task(coordinator._async_refresh_one(entity_id))
+            return
         # old_entity_id is only present on the event when entity_id itself
         # changed, not on a plain name/area edit -- confirmed against real
         # homeassistant/helpers/entity_registry.py source, so this can't
         # misfire on an unrelated registry update.
         old_entity_id = event.data.get("old_entity_id")
-        if event.data.get("action") != "update" or not old_entity_id:
+        if action != "update" or not old_entity_id:
             return
-        new_entity_id = event.data["entity_id"]
+        new_entity_id = entity_id
         if not new_entity_id.startswith("update."):
             return
         hass.async_create_task(_async_apply_entity_rename(old_entity_id, new_entity_id))
@@ -538,6 +688,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
         rollout_manager.async_load(),
         github_auth_manager.async_load(),
         my_votes_manager.async_load(),
+        voter_stats_manager.async_load(),
     )
     install_manager.async_start()
     staging_skip_manager.async_start(bool(options.get(CONF_HIDE_POSTPONED, True)))
@@ -552,6 +703,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
         community_verdict_manager=community_verdict_manager,
         github_auth_manager=github_auth_manager,
         my_votes_manager=my_votes_manager,
+        firmware_version_manager=firmware_version_manager,
+        voter_stats_manager=voter_stats_manager,
         integration_version=str(integration.version),
     )
 
@@ -561,7 +714,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     # be set up first) so it exists before any platform below creates an
     # entity that references it.
     device_registry = dr.async_get(hass)
-    device_registry.async_get_or_create(config_entry_id=entry.entry_id, **update_manager_device_info(entry))
+    # async_get_or_create_from_info, not **update_manager_device_info(entry)
+    # -- found live, 2026-12-04, from HA's own deprecation warning:
+    # DeviceInfo moved from a TypedDict to a real dataclass, and dict-style
+    # unpacking (which its own compatibility shim still allows today) is
+    # deprecated, removed in 2027.12 (see contributors.home-assistant.io/
+    # blog/2026/11/19/device-info-mapping). That post's own recommended fix
+    # is this method (taking the DeviceInfo object directly), not
+    # `.as_dict()` -- as_dict() avoids the warning too, but is meant for
+    # serializing a DeviceInfo (Store/event data/WebSocket), not for
+    # registering one.
+    device_registry.async_get_or_create_from_info(
+        config_entry_id=entry.entry_id, device_info=update_manager_device_info(entry)
+    )
     _migrate_enabled_switch_entity_id(hass)
 
     async_setup_websocket_api(hass)

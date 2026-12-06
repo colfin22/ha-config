@@ -38,9 +38,8 @@ loopback streamable HTTP with Home Assistant's shared ``mcp`` SDK (the manifest
 requires ``mcp>=1.24.0``, so 1.x or 2.x), never ha-mcp's vendored copy. Every SDK import here
 is lazy and the first one runs on the executor.
 
-The tool list is fetched on every ``async_get_api_instance`` call. Before Home
-Assistant 2026.11 that is every conversation turn; from 2026.11 Core keeps the
-instance for the whole conversation, so a newly exposed or registered tool
+The tool list is fetched on every ``async_get_api_instance`` call. Core keeps
+the instance for the whole conversation, so a newly exposed or registered tool
 shows up in the next conversation. Each tool call opens a short-lived
 stateless session (the in-process server serves ``stateless_http=True``) and
 checks the tool is still exposed before calling it, so hiding a tool takes
@@ -80,7 +79,13 @@ from .llm_api_search import CALL_TOOL_NAME as _CALL_TOOL_NAME
 from .llm_api_search import SEARCH_TOOL_NAME as _SEARCH_TOOL_NAME
 from .llm_api_search import HaMcpSearchTool
 from .llm_tool_exposure import META_PARAMS_KEY, _tool_meta_namespace, partition_tools
-from .llm_tool_metadata import declare_metadata, tool_hints, tool_result, tool_title
+from .llm_tool_metadata import (
+    declare_metadata,
+    forwarded_result,
+    tool_hints,
+    tool_result,
+    tool_title,
+)
 
 if TYPE_CHECKING:
     import httpx
@@ -93,13 +98,13 @@ _LOGGER = logging.getLogger(__name__)
 
 # Listing tools is two loopback round-trips (initialize + tools/list); a slow
 # answer means the server thread is wedged, not that the network is slow.
-_LIST_TOOLS_TIMEOUT_SECONDS = 10.0
+LIST_TOOLS_TIMEOUT_SECONDS = 10.0
 
 # Tool calls run real work — WebSocket-verified device control, dashboard
 # screenshots, config writes that poll for completion — well beyond the 10s a
 # remote-server integration would allow. The conversation agent shows a spinner
 # for the duration, so err generous rather than kill a legitimate slow tool.
-_CALL_TOOL_TIMEOUT_SECONDS = 300.0
+CALL_TOOL_TIMEOUT_SECONDS = 300.0
 
 
 @cache
@@ -126,6 +131,12 @@ def _schema_converter() -> Callable[[Any], Any]:
     return cast(Callable[[Any], Any], legacy.convert_to_voluptuous)
 
 
+def reset_schema_converter() -> None:
+    """Resolve the converter again on the next conversion; tests use it to
+    switch codecs within one process."""
+    _schema_converter.cache_clear()
+
+
 def convert_to_voluptuous(schema: Any) -> vol.Schema:
     """Convert an OpenAPI schema on stable and Probatio-based HA Core."""
     return cast(vol.Schema, _schema_converter()(schema))
@@ -134,7 +145,7 @@ def convert_to_voluptuous(schema: Any) -> vol.Schema:
 # Keywords whose value is a mapping keyed by author-chosen names — property
 # names, definition names, regexes — rather than by JSON Schema keywords. A key
 # spelled like a bound is one of those names and must not be rewritten.
-_SCHEMA_MAPS: frozenset[str] = frozenset(
+SCHEMA_MAPS: frozenset[str] = frozenset(
     {
         "properties",
         "patternProperties",
@@ -149,7 +160,7 @@ _SCHEMA_MAPS: frozenset[str] = frozenset(
 # Keywords whose value is instance data rather than a subschema. A key spelled
 # like a bound inside one of these is a value in someone's default, not a bound.
 # ``example`` is OpenAPI's singular spelling of ``examples``.
-_INSTANCE_VALUES: frozenset[str] = frozenset(
+INSTANCE_VALUES: frozenset[str] = frozenset(
     {"default", "const", "enum", "examples", "example"}
 )
 # Keywords whose value is neither a subschema nor a map of subschemas.
@@ -158,11 +169,11 @@ _INSTANCE_VALUES: frozenset[str] = frozenset(
 # those names, and its ``$ref`` value would read as a non-numeric bound and be
 # dropped, corrupting a valid discriminated union. OpenAPI ``x-`` specification
 # extensions carry arbitrary vendor objects the same way and are matched by
-# prefix in ``_is_opaque_key``.
+# prefix in ``is_opaque_key``.
 _OPAQUE_KEYWORDS: frozenset[str] = frozenset({"discriminator"})
 
 
-def _is_opaque_key(key: str) -> bool:
+def is_opaque_key(key: str) -> bool:
     """True for a keyword whose value must be copied through untouched."""
     return key in _OPAQUE_KEYWORDS or key.startswith("x-")
 
@@ -170,7 +181,7 @@ def _is_opaque_key(key: str) -> bool:
 # Each exclusive keyword, the inclusive twin it folds into, the picker that
 # keeps the tighter of the two when both are present, and the step to the
 # nearest integer the bound still admits.
-_EXCLUSIVE_BOUNDS: tuple[
+EXCLUSIVE_BOUNDS: tuple[
     tuple[str, str, Callable[[Any, Any], Any], Callable[[Any], int]], ...
 ] = (
     ("exclusiveMinimum", "minimum", max, lambda bound: math.floor(bound) + 1),
@@ -220,12 +231,12 @@ def _to_inclusive_bounds(schema: Any, rewrite: _Rewrite | None = None) -> Any:
 
     result: dict[str, Any] = {}
     for key, value in schema.items():
-        if key in _INSTANCE_VALUES or _is_opaque_key(key):
+        if key in INSTANCE_VALUES or is_opaque_key(key):
             # Copied, not aliased: the result is handed to Core and kept in
             # the search catalog, and neither may reach back into the MCP
             # result object this schema came from.
             result[key] = copy.deepcopy(value)
-        elif key in _SCHEMA_MAPS and isinstance(value, dict):
+        elif key in SCHEMA_MAPS and isinstance(value, dict):
             result[key] = {
                 name: _to_inclusive_bounds(sub, rewrite) for name, sub in value.items()
             }
@@ -257,7 +268,7 @@ def _admits_integers_only(node: dict[str, Any]) -> bool:
 
 def _fold_bounds(node: dict[str, Any], rewrite: _Rewrite | None = None) -> None:
     """Fold each exclusive keyword into its inclusive twin, in place."""
-    for exclusive, inclusive, tighter, to_integer in _EXCLUSIVE_BOUNDS:
+    for exclusive, inclusive, tighter, to_integer in EXCLUSIVE_BOUNDS:
         if exclusive not in node:
             continue
         bound = node.pop(exclusive)
@@ -394,14 +405,14 @@ def _transport_errors() -> tuple[type[BaseException], ...]:
     :func:`_transport_error_leaves` to find. Includes ExceptionGroup because
     the SDK's anyio task groups wrap in-session failures — but a caught group
     must still pass
-    :func:`_is_transport_failure` before being mapped to a friendly error,
+    :func:`is_transport_failure` before being mapped to a friendly error,
     or a genuine bug that happened inside the task group would be relabeled
     as a transport failure (review finding).
     """
     return (*_transport_error_leaves(), ExceptionGroup)
 
 
-def _is_transport_failure(err: BaseException) -> bool:
+def is_transport_failure(err: BaseException) -> bool:
     """Return True when ``err`` is purely a transport failure.
 
     A group counts only when EVERY leaf (nested groups included) is a
@@ -410,7 +421,7 @@ def _is_transport_failure(err: BaseException) -> bool:
     remapped to a "could not reach the server" message.
     """
     if isinstance(err, ExceptionGroup):
-        return all(_is_transport_failure(exc) for exc in err.exceptions)
+        return all(is_transport_failure(exc) for exc in err.exceptions)
     return isinstance(err, _transport_error_leaves())
 
 
@@ -453,7 +464,7 @@ def _loopback_httpx_client_factory(
     That deprecated entry point takes no ``http_client`` — it always builds
     its own via this factory — but the factory itself IS overridable, so the
     same ``verify=False`` / ``trust_env=False`` posture as the canonical path
-    in :func:`_mcp_session` still applies: this fallback is loopback-only
+    in :func:`mcp_session` still applies: this fallback is loopback-only
     too, so a real SSL context is pure waste and this call must never be
     diverted through an environment proxy (which would also leak the URL's
     embedded ``secret_path`` to it).
@@ -489,8 +500,10 @@ def _loopback_httpx_client_factory(
 
 
 @asynccontextmanager
-async def _mcp_session(
+async def mcp_session(
     url: str,
+    *,
+    caller_platform: str | None = None,
 ) -> AsyncIterator[tuple[ClientSession, mcp_types.InitializeResult]]:
     """Open an initialized MCP session against the loopback server.
 
@@ -505,7 +518,7 @@ async def _mcp_session(
     shared client is built with no explicit ``timeout=``, so it silently
     carries httpx's own hardcoded 5-second default — capping every tool call
     at 5 seconds of read-idle no matter how generous
-    ``_CALL_TOOL_TIMEOUT_SECONDS`` / ``_LIST_TOOLS_TIMEOUT_SECONDS`` looked
+    ``CALL_TOOL_TIMEOUT_SECONDS`` / ``LIST_TOOLS_TIMEOUT_SECONDS`` looked
     (live-found investigating a ~60s Assist-pipeline hang: a real tool doing
     real work never got anywhere near its own asyncio budget).
 
@@ -535,6 +548,11 @@ async def _mcp_session(
 
     sdk_transport = importlib.import_module("mcp.client.streamable_http")
 
+    headers = {}
+    if caller_platform is not None:
+        headers["X-HA-MCP-LLM-Caller"] = (
+            "mcp_server" if caller_platform == "mcp_server" else "llm_api"
+        )
     async with AsyncExitStack() as stack:
         streamable_http_client = getattr(sdk_transport, "streamable_http_client", None)
         if streamable_http_client is None:
@@ -545,7 +563,9 @@ async def _mcp_session(
             # keeps this fallback on the same verify=False/trust_env=False
             # posture as the canonical path below.
             transport = sdk_transport.streamablehttp_client(
-                url=url, httpx_client_factory=_loopback_httpx_client_factory
+                url=url,
+                headers=headers,
+                httpx_client_factory=_loopback_httpx_client_factory,
             )
         else:
             # SDK 1.x takes an httpx client, 2.x an httpx2 one: use the library
@@ -557,9 +577,10 @@ async def _mcp_session(
                 http_lib = importlib.import_module("httpx")
             http_client = await stack.enter_async_context(
                 http_lib.AsyncClient(
+                    headers=headers,
                     verify=False,
                     trust_env=False,
-                    timeout=http_lib.Timeout(_CALL_TOOL_TIMEOUT_SECONDS),
+                    timeout=http_lib.Timeout(CALL_TOOL_TIMEOUT_SECONDS),
                 )
             )
             transport = streamable_http_client(url=url, http_client=http_client)
@@ -599,17 +620,21 @@ class HaMcpTool(llm.Tool):
         hass: HomeAssistant,
         tool_input: llm.ToolInput,
         llm_context: llm.LLMContext,
-    ) -> llm.ToolResult | JsonObjectType:
+    ) -> llm.ToolResult:
         """Call the tool on the in-process server and return its result."""
         dumped = await _forward_tool_call(
-            hass, self._server_url, self.name, tool_input.tool_args
+            hass,
+            self._server_url,
+            self.name,
+            tool_input.tool_args,
+            llm_context.platform,
         )
         if dumped is None:
             return _unknown_tool(self.name)
         return tool_result(dumped, error=dumped.get("isError") is True)
 
 
-def _unknown_tool(name: str) -> llm.ToolResult | JsonObjectType:
+def _unknown_tool(name: str) -> llm.ToolResult:
     """The answer for a tool that does not exist or is not exposed."""
     return tool_result(
         {
@@ -621,18 +646,25 @@ def _unknown_tool(name: str) -> llm.ToolResult | JsonObjectType:
 
 
 async def _forward_tool_call(
-    hass: HomeAssistant, server_url: str, name: str, arguments: dict[str, Any]
+    hass: HomeAssistant,
+    server_url: str,
+    name: str,
+    arguments: dict[str, Any],
+    caller_platform: str,
 ) -> JsonObjectType | None:
     """Forward one tool call over loopback and dump the result for the agent.
 
-    The tool list the agent holds can be a conversation old (Core 2026.11+
-    keeps the API instance), so exposure is read again here: None means the
+    The tool list the agent holds can be a conversation old (Core keeps the
+    API instance), so exposure is read again here: None means the
     tool is no longer exposed.
     """
     try:
         async with (
-            asyncio.timeout(_CALL_TOOL_TIMEOUT_SECONDS),
-            _mcp_session(server_url) as (session, _init),
+            asyncio.timeout(CALL_TOOL_TIMEOUT_SECONDS),
+            mcp_session(server_url, caller_platform=caller_platform) as (
+                session,
+                _init,
+            ),
         ):
             exposed, _pinned, _stamped = partition_tools(
                 (await session.list_tools()).tools
@@ -641,30 +673,16 @@ async def _forward_tool_call(
                 return None
             result = await session.call_tool(name, arguments)
     except _transport_errors() as err:
-        if not _is_transport_failure(err):
+        if not is_transport_failure(err):
             raise
         raise HomeAssistantError(
             f"Error calling the HA-MCP tool {name}: {err}"
         ) from err
-    # Full CallToolResult (content blocks, structuredContent, isError) —
-    # the same shape HA core's mcp integration hands to agents; ha-mcp
-    # signals tool failure via isError + structured error JSON, which the
-    # agent reads and reacts to like any tool output. Dumped by alias (2.x
-    # fields are snake_case) with ``meta`` kept at its 1.x key, so both SDK
-    # lines hand agents the same keys.
-    dumped = result.model_dump(exclude_unset=True, exclude_none=True, by_alias=True)
-    return cast("JsonObjectType", _meta_as_field_name(dumped))
-
-
-def _meta_as_field_name(dumped: dict[str, Any]) -> dict[str, Any]:
-    """Rename ``_meta`` to ``meta`` on the SDK models only, never in tool payloads."""
-    models: list[Any] = [dumped]
-    for block in dumped.get("content", []):
-        models += [block, block.get("resource") if isinstance(block, dict) else None]
-    for model in models:
-        if isinstance(model, dict) and "_meta" in model:
-            model["meta"] = model.pop("_meta")
-    return dumped
+    # The CallToolResult (content blocks, structuredContent, isError), the
+    # shape HA core's mcp integration hands to agents; ha-mcp signals tool
+    # failure via isError + structured error JSON, which the agent reads and
+    # reacts to like any tool output.
+    return forwarded_result(result)
 
 
 def _tool_input_schema(tool: Any) -> Any:
@@ -709,13 +727,15 @@ class HaMcpCallTool(llm.Tool):
         hass: HomeAssistant,
         tool_input: llm.ToolInput,
         llm_context: llm.LLMContext,
-    ) -> llm.ToolResult | JsonObjectType:
+    ) -> llm.ToolResult:
         """Forward the call when the target is exposed; unknown-tool otherwise."""
         name = str(tool_input.tool_args.get("name", ""))
         arguments = tool_input.tool_args.get("arguments") or {}
         if name not in self._exposed_names:
             return _unknown_tool(name)
-        dumped = await _forward_tool_call(hass, self._server_url, name, arguments)
+        dumped = await _forward_tool_call(
+            hass, self._server_url, name, arguments, llm_context.platform
+        )
         if dumped is None:
             return _unknown_tool(name)
         return tool_result(dumped, error=dumped.get("isError") is True)
@@ -738,22 +758,22 @@ class HaMcpLlmApi(llm.API):
     ) -> llm.APIInstance:
         """Fetch the current tool list and return an API instance.
 
-        Core asks once per turn, or from 2026.11 once per conversation (see
-        the module docstring); the server's own initialize ``instructions``
+        Core asks once per conversation (see the module docstring); the
+        server's own initialize ``instructions``
         become the API prompt, so the agent gets the same guidance every MCP
         client gets.
         """
         try:
             async with (
-                asyncio.timeout(_LIST_TOOLS_TIMEOUT_SECONDS),
-                _mcp_session(self.server_url) as (
+                asyncio.timeout(LIST_TOOLS_TIMEOUT_SECONDS),
+                mcp_session(self.server_url) as (
                     session,
                     init_result,
                 ),
             ):
                 list_result = await session.list_tools()
         except _transport_errors() as err:
-            if not _is_transport_failure(err):
+            if not is_transport_failure(err):
                 raise
             raise HomeAssistantError(
                 f"Could not reach the in-process HA-MCP server: {err}"

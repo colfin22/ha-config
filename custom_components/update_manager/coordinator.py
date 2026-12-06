@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from homeassistant.components.update import UpdateEntityFeature
 from homeassistant.core import CoreState, Event, HomeAssistant, State, callback
@@ -23,6 +23,7 @@ from homeassistant.helpers.event import EventStateChangedData, async_track_point
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .announcer import community_blocks_auto_install
 from .community_verdict import CommunityVerdictManager
 from .const import (
     CONF_EXCLUDED_ENTITIES,
@@ -35,11 +36,20 @@ from .const import (
     DOMAIN,
     WEEKDAY_READY_OPTION_KEYS,
 )
+from .community_votes_api import async_fetch_authoritative_json
+from .device_identity import resolve_zigbee_manufacturer_model_for_entity
 from .entity_rename import relabel_key
-from .hacs_identity import corrected_release_url
+from .firmware_version_discovery import real_versions_for_entity, same_value_for_different_raw
+from .firmware_version_registry import FirmwareVersionManager
+from .firmware_version_submit import async_has_pending_submission, async_submit_firmware_version
+from .github_auth import GitHubAuthManager
+from .github_release_notes import parse_release_url
 from .postponement_schedule import DayRule, EMPTY_SCHEDULE, PostponementSchedule, next_allowed_ready
-from .semver import classify_version_size
+from .zigbee import slugify_zigbee_model
+from .zigbee_ota_release_notes import parse_zigbee_ota_version
+from .semver import Size, classify_version_size, size_rank, strip_version_prefix
 from .staging import StagingRules, StagingResult, evaluate_staging, wait_for_size
+from .vendor_fallback_urls import release_url_for_entity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -51,6 +61,26 @@ _LAST_INSTALLED_STORAGE_KEY = f"{DOMAIN}_last_installed_version"
 
 _FORCE_READY_STORAGE_VERSION = 1
 _FORCE_READY_STORAGE_KEY = f"{DOMAIN}_force_ready"
+
+# One-shot wait after an install completes, before checking whether its
+# device's own sw_version has caught up -- a Zigbee2MQTT-managed device
+# typically only reports its freshly-installed firmware's real version
+# once Z2M has re-interviewed it, which isn't guaranteed to have happened
+# in the same instant installed_version itself changes. Bounded, not a
+# retry loop: missing this window just means this one occurrence goes
+# unlearned, the same as today's status quo before this feature existed.
+_FIRMWARE_SUBMISSION_INTERVIEW_GRACE = timedelta(seconds=30)
+
+# How far back "recently installed" reaches for the firmware-version
+# submission retry, both the manual refresh click (websocket_api.py's own
+# _handle_refresh_community_verdicts, which imports this same constant)
+# and _async_periodic_recheck's own automatic sweep below. Matches
+# History's own "This week" bucket (update-manager-panel.js's own
+# historySections), not an arbitrary new window of its own. Found live,
+# 2026-11-25: unscoped, a manual refresh submitted three completely
+# unrelated devices at once, each installed weeks earlier, purely because
+# nothing had ever checked them before.
+FIRMWARE_SUBMISSION_RECENT_INSTALL_WINDOW = timedelta(days=7)
 
 # Several Zigbee2MQTT-backed update entities briefly report this literal
 # string as their own installed_version right after a restart, before the
@@ -209,6 +239,17 @@ def _cache_timing_fields(result: StagingResult, now: datetime) -> dict:
     }
 
 
+def _version_size_real(installed_version_real: str | None, latest_version_real: str | None) -> Size | None:
+    """classify_version_size applied to the real, human-readable firmware
+    strings instead of the raw OTA integers, whenever both sides are known
+    -- shared by _async_cache_active and
+    _async_refresh_firmware_version_display (found by /code-review: both
+    had their own copy of this exact expression)."""
+    if installed_version_real and latest_version_real:
+        return classify_version_size(installed_version_real, latest_version_real)
+    return None
+
+
 def excluded_entities_from_options(options: dict) -> frozenset[str]:
     return frozenset(options.get(CONF_EXCLUDED_ENTITIES, []))
 
@@ -265,6 +306,14 @@ _STARTUP_QUERY_STAGGER = 0.05
 # configurable wait granularity (whole days) so it doesn't visibly lag.
 _RECHECK_INTERVAL = timedelta(minutes=15)
 
+# Same two force-refreshes the panel's own manual refresh button always
+# did (community-votes, firmware-version tables) -- see
+# _async_hourly_refresh's own docstring for why these need a slower,
+# separate cadence of their own rather than folding into _RECHECK_INTERVAL
+# above, direct user feedback, 2026-12-04: "alles wat die refresh knop
+# doet zou toch ook automatisch moeten".
+_HOURLY_REFRESH_INTERVAL = timedelta(hours=1)
+
 InstallListener = Callable[[str, str, str, State, bool], None]
 
 
@@ -306,9 +355,13 @@ def schedule_from_options(options: dict) -> PostponementSchedule:
             time=dt_util.parse_time(raw_time) if raw_time else None,
         )
 
-    return PostponementSchedule(
-        days=tuple(_day(enabled_key, time_key) for enabled_key, time_key in WEEKDAY_READY_OPTION_KEYS)
-    )
+    # WEEKDAY_READY_OPTION_KEYS is a real, fixed 7-entry constant
+    # (Monday..Sunday, see its own comment in const.py), just not declared
+    # as a fixed-length tuple type there. The cast preserves
+    # PostponementSchedule.days' own stronger, self-documenting length-7
+    # type instead of weakening it to match.
+    days = tuple(_day(enabled_key, time_key) for enabled_key, time_key in WEEKDAY_READY_OPTION_KEYS)
+    return PostponementSchedule(days=cast("tuple[DayRule, DayRule, DayRule, DayRule, DayRule, DayRule, DayRule]", days))
 
 
 async def _async_available_since(hass: HomeAssistant, entity_id: str, current_latest_version: str) -> datetime:
@@ -369,6 +422,9 @@ class UpdateManagerCoordinator:
         community_verdict_manager: CommunityVerdictManager | None = None,
         schedule: PostponementSchedule = EMPTY_SCHEDULE,
         whitelisted_entities: frozenset[str] = frozenset(),
+        firmware_version_manager: FirmwareVersionManager | None = None,
+        github_auth_manager: GitHubAuthManager | None = None,
+        recent_install_entity_ids_provider: Callable[[], set[str]] | None = None,
     ) -> None:
         self.hass = hass
         self.rules = rules
@@ -389,10 +445,49 @@ class UpdateManagerCoordinator:
         # future test, see community_verdict.py's own docstring for what
         # this is for, purely read-only, no effect on staging status itself.
         self._community_verdict_manager = community_verdict_manager
+        # Same None-able reasoning as _community_verdict_manager just above.
+        # github_auth_manager is only ever read (never written) here, to get
+        # a valid access token for a firmware-version submission -- the
+        # manager instance itself is owned/constructed by __init__.py, same
+        # as the other two.
+        self._firmware_version_manager = firmware_version_manager
+        self._github_auth_manager = github_auth_manager
+        # __init__.py's own closure over install_log.py's own
+        # entity_ids_installed_since, a plain callable, not a direct
+        # InstallLog reference, so this module never needs to know that
+        # type exists at all. Read by _async_periodic_recheck's own
+        # firmware-submission retry below; None-able the same way every
+        # other optional manager reference here is, for a future test.
+        self._recent_install_entity_ids_provider = recent_install_entity_ids_provider
+        # Only wireable once install_manager exists, same reverse-direction
+        # reasoning as rollout_manager.py's own set_recently_executed_setter
+        # (avoids an import cycle): set via set_retry_failed_ai_checks below,
+        # from __init__.py, right after InstallManager is constructed.
+        self._retry_failed_ai_checks: Callable[[], None] | None = None
+        # Same reverse-direction reasoning as _retry_failed_ai_checks just
+        # above: install_log.py's own async_backfill_real_versions, wired in
+        # from __init__.py via set_backfill_real_versions, right after
+        # InstallLog exists. Read by _async_periodic_recheck below, direct
+        # user feedback, 2026-12-04 -- this already-cheap, no-network sweep
+        # (a plain in-memory peek over already-logged History entries) used
+        # to run only from the panel's own manual refresh button, with
+        # nothing else ever re-running it automatically.
+        self._backfill_real_versions: Callable[[FirmwareVersionManager], Awaitable[None]] | None = None
+        # Serializes every firmware-version submission this instance ever
+        # attempts (see async_check_firmware_version_submission's own
+        # comment for the cross-key, same-remote-file race this closes) --
+        # submissions are rare, so full serialization costs nothing.
+        self._firmware_submission_lock = asyncio.Lock()
+        # Set once via set_integration_version, right after __init__.py
+        # fetches the manifest.json version -- not known at construction
+        # time itself, same reasoning as coordinator.set_master_enabled
+        # being a post-construction setter rather than a constructor arg.
+        self._integration_version: str | None = None
         # entity_id -> {"entity_id", "version_size", "status", "remaining_seconds", "ready_at", "ready_since", "installable"}
         self.cache: dict[str, dict] = {}
-        # entity_id -> {"version", "since"}: the authoritative "when did
-        # `version` first become this entity's latest_version" record, see
+        # entity_id -> {"version", "since", "max_size"}: the authoritative
+        # "when did an update of this size or smaller first become
+        # available since the last real install" record, see
         # _async_get_available_since. Persisted (unlike self.cache, which is
         # rebuilt from scratch on every restart) precisely because it must
         # survive a restart intact: direct user feedback, the recorder-only
@@ -400,6 +495,19 @@ class UpdateManagerCoordinator:
         # "just now" after a restart, the entity briefly going unavailable,
         # or an integration reload, none of which mean the update actually
         # just became available again.
+        #
+        # max_size (added for issue #17) is this record's own anchor: as
+        # long as a newly available version's size never exceeds it, this
+        # same "since" keeps applying, however many times the exact target
+        # version itself changes -- only a genuinely bigger jump than
+        # anything seen since the last install resets "since" to right now
+        # (and max_size to match), since that's a new risk that deserves
+        # its own full consideration time, not an inherited, nearly-spent
+        # one. Missing (an older persisted record, or
+        # async_reset_available_since's own deliberate re-anchor) is
+        # treated the same as "trust this anchor once more, and start
+        # tracking max_size as of whatever size is checked next" -- never a
+        # reason to reset on its own.
         self._available_since: dict[str, dict[str, str]] = {}
         self._available_since_store: Store[dict[str, dict[str, str]]] = Store(
             hass, _AVAILABLE_SINCE_STORAGE_VERSION, _AVAILABLE_SINCE_STORAGE_KEY
@@ -449,10 +557,23 @@ class UpdateManagerCoordinator:
         self._force_ready_store: Store[dict[str, Any]] = Store(
             hass, _FORCE_READY_STORAGE_VERSION, _FORCE_READY_STORAGE_KEY
         )
+        # (owner, repo, tag) -> GitHub's own real "prerelease" flag, gained
+        # for free whenever websocket_api.py's own
+        # async_fetch_github_release_notes already fetches a repo's full
+        # releases list for an unrelated reason (release notes), never a
+        # fetch of its own; see remember_release_prerelease. Session-lived
+        # only, no Store: losing this on restart costs nothing, it only
+        # ever sharpens classify_version_size's own otherwise-numeric-only
+        # size classification (semver.py's own known_prerelease parameter)
+        # whenever this happens to already be in hand.
+        self._known_prereleases: dict[tuple[str, str, str], bool] = {}
         self._listeners: list[Callable[[], None]] = []
         self._install_listeners: list[InstallListener] = []
         self._unsub_state_changed: Callable[[], None] | None = None
         self._unsub_recheck: Callable[[], None] | None = None
+        # _HOURLY_REFRESH_INTERVAL's own timer handle, see
+        # _async_hourly_refresh's own docstring.
+        self._unsub_hourly_refresh: Callable[[], None] | None = None
         # A precise, one-off wake-up on top of _unsub_recheck's own
         # _RECHECK_INTERVAL safety net -- see _schedule_next_wakeup's own
         # comment for why.
@@ -499,6 +620,13 @@ class UpdateManagerCoordinator:
 
     def set_master_enabled(self, enabled: bool) -> None:
         self.master_enabled = enabled
+
+    def set_integration_version(self, version: str) -> None:
+        """Read by the firmware-version submission body (its own "Reported
+        by Update Manager version" provenance field) -- see __init__.py's
+        own call site for why this is a post-construction setter rather
+        than a constructor arg."""
+        self._integration_version = version
 
     def async_add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
         """Registers a callback fired after any recompute. Returns an unsub."""
@@ -571,6 +699,9 @@ class UpdateManagerCoordinator:
         # (the scan reaching that same entity a moment later), not a gap.
         self._unsub_state_changed = self.hass.bus.async_listen("state_changed", self._handle_state_changed)
         self._unsub_recheck = async_track_time_interval(self.hass, self._async_periodic_recheck, _RECHECK_INTERVAL)
+        self._unsub_hourly_refresh = async_track_time_interval(
+            self.hass, self._async_hourly_refresh, _HOURLY_REFRESH_INTERVAL
+        )
 
         for entity_id in self.hass.states.async_entity_ids("update"):
             state = self.hass.states.get(entity_id)
@@ -666,21 +797,21 @@ class UpdateManagerCoordinator:
         honest "we don't know", not a guess, since HA genuinely wasn't
         running to observe when this update actually became available.
 
-        Known limitation, found by code review, 2026-07-27: for the same
-        restart reason, __init__.py's own _on_install always logs this as a
-        manual install, never an auto-install, even if install_manager.py's
-        own InstallManager actually dispatched it right before the restart
-        -- was_auto_installed() reads InstallManager._recently_executed, an
-        in-memory-only dict that can't survive a restart any more than this
-        coordinator's own un-persisted cache can. Today this is only ever
-        *actually* wrong for a non-Core/Supervisor/OS entity that's both
-        auto-install-eligible in this integration's own rules and happens
-        to need a restart before its own installed_version updates
-        (Core/Supervisor/OS themselves are hard-excluded from auto-install
-        entirely, so "manual" is always correct for them regardless) --
-        narrow enough, and persisting dispatch records across a restart
-        invasive enough, that this is left as a documented gap rather than
-        fixed here.
+        Previously a known limitation (found by code review, 2026-07-27):
+        for the same restart reason, __init__.py's own _on_install used to
+        always log this as a manual install, never an auto-install, even
+        if install_manager.py's own InstallManager actually dispatched it
+        right before the restart. was_auto_installed() reads
+        InstallManager._recently_executed, an in-memory-only dict that
+        can't survive a restart any more than this coordinator's own
+        un-persisted cache can. Resolved 2026-11-09 not by persisting
+        dispatch records across a restart (the real fix that gap's own
+        note called for, genuinely invasive), but by the same "don't
+        assert what isn't known" principle applied to install_method
+        generally that same day: retroactive now routes straight to
+        "external" below, the same bucket that already means "not
+        confirmed", shown as nothing at all rather than the wrong, too-
+        confident "manual" it used to default to.
 
         Returns whether this call actually evaluated the transition
         (fired the install listeners, or found no disagreement worth
@@ -755,6 +886,20 @@ class UpdateManagerCoordinator:
                 # being skipped here either.
                 return False
             self._fire_install_listeners(entity_id, old_installed, new_installed, state, retroactive)
+            # A genuine, confirmed install just happened for this entity --
+            # issue #17's own "don't restart the clock for a same-or-smaller
+            # follow-up release" accumulator (self._available_since, see
+            # _async_get_available_since's own docstring) must not survive
+            # past this point. Found live, 2026-12-03 (issue #17's own
+            # follow-up comment): without this, a brand-new version becoming
+            # available *after* this install still inherited the previous,
+            # already-installed upgrade's own near-spent timestamp and
+            # max_size, showing up as "ready" almost immediately instead of
+            # getting its own full wait period (a real Core update showing
+            # "Update available: November 24" for 2026.12.0, a date from
+            # *before* 2026.11.3 was even installed on November 28).
+            if self._available_since.pop(key, None) is not None:
+                self._available_since_store.async_delay_save(lambda: self._available_since, 1.0)
         if old_installed != new_installed:
             self._last_installed_version[key] = new_installed
             self._last_installed_store.async_delay_save(lambda: self._last_installed_version, 1.0)
@@ -876,6 +1021,9 @@ class UpdateManagerCoordinator:
         if self._unsub_recheck is not None:
             self._unsub_recheck()
             self._unsub_recheck = None
+        if self._unsub_hourly_refresh is not None:
+            self._unsub_hourly_refresh()
+            self._unsub_hourly_refresh = None
         if self._unsub_next_wakeup is not None:
             self._unsub_next_wakeup()
             self._unsub_next_wakeup = None
@@ -934,6 +1082,7 @@ class UpdateManagerCoordinator:
             if cached["status"] == "skipped":
                 if not self._is_own_skip(entity_id, cached["latest_version"]):
                     continue
+            previous_status = cached.get("status")
             cached.update(self._derive_status_fields(entity_id, cached, now))
             cached["auto_install_excluded"] = _is_excluded_from_auto_install(
                 entity_id, self.excluded_entities
@@ -944,6 +1093,61 @@ class UpdateManagerCoordinator:
             state = states[entity_id]
             if state is not None:
                 cached["native_auto_update"] = has_native_auto_update(state)
+            if previous_status != "ready" and cached.get("status") == "ready":
+                self._refresh_on_newly_ready(entity_id, cached)
+
+    def _refresh_on_newly_ready(self, entity_id: str, cached: dict) -> None:
+        """Fires the moment an entity's own status first crosses into
+        "ready" purely from time passing (_recompute_all's own periodic
+        recheck -- a real state_changed event already triggers
+        _async_cache_active's own refresh independently, this never
+        duplicates that). "Ready" is the one moment an auto-install
+        decision might actually get made right afterwards, direct user
+        feedback, 2026-12-04: community votes and the firmware-version
+        table are each still whatever they last happened to be, possibly
+        from well before this entity's own wait period even started, with
+        nothing else about to refresh either until the next hourly sweep
+        (_async_hourly_refresh) or a manual click. Scoped to this one
+        entity, not every entity (the hourly sweep's own job); fired as
+        background tasks, not awaited, since this runs from inside
+        _recompute_all, itself a plain sync method."""
+        if self._community_verdict_manager is not None:
+            self.hass.async_create_task(
+                self._async_refresh_community_verdict(
+                    entity_id,
+                    cached.get("release_url"),
+                    cached["latest_version"],
+                    cached["installed_version"],
+                    force=True,
+                )
+            )
+        if self._firmware_version_manager is not None:
+            self.hass.async_create_task(
+                self._async_refresh_firmware_version_display(
+                    entity_id, cached["installed_version"], cached["latest_version"], force=True
+                )
+            )
+
+    async def async_prune_removed_entities(self) -> None:
+        """An entity genuinely gone (its own integration/app removed) used
+        to rely entirely on _handle_state_changed's own live event to
+        notice and clean up self.cache (install_manager.py's own
+        _pending/_postponed entries following along via its own next
+        tick, see _async_evaluate_one's own cached-is-None handling). If
+        that one event was ever missed, nothing else ever asked again,
+        found live, 2026-11-28 (issue #20): a removed app's own entity
+        kept showing "Postponed" on the Updates tab indefinitely.
+
+        Shared by _async_periodic_recheck's own self-healing sweep below
+        and the manual refresh button (websocket_api.py's own
+        refresh_community_verdicts handler), same "a manual refresh
+        should also retry what's stale" intent every other call that
+        handler already makes has. _async_refresh_one's own None-state
+        branch is exactly the cleanup needed here, reused directly rather
+        than a second copy of it."""
+        for entity_id in list(self.cache):
+            if self.hass.states.get(entity_id) is None:
+                await self._async_refresh_one(entity_id)
 
     async def _async_periodic_recheck(self, now: datetime) -> None:
         # Self-healing safety net (added 2026-08-18): re-derives the
@@ -956,6 +1160,7 @@ class UpdateManagerCoordinator:
         # same modest amount async_start's own startup sweep already uses
         # to stay gentle on a large instance, even though this now repeats
         # every _RECHECK_INTERVAL rather than running once.
+        await self.async_prune_removed_entities()
         for entity_id in list(self.cache):
             state = self.hass.states.get(entity_id)
             if state is not None:
@@ -963,6 +1168,91 @@ class UpdateManagerCoordinator:
             await asyncio.sleep(_STARTUP_QUERY_STAGGER)
         self._recompute_all(now)
         self._fire_listeners()
+        # Firmware-version submission's own self-healing retry, direct user
+        # feedback, 2026-11-25: the install-completion listener's own
+        # one-shot grace window (_FIRMWARE_SUBMISSION_INTERVIEW_GRACE) can
+        # miss a device that hasn't re-interviewed yet, and the manual
+        # refresh button is the only other thing that ever retries it,
+        # easy to simply never get around to clicking. This piggybacks on
+        # the exact same self-healing spirit this method already has for
+        # the installed-baseline recompute above, scoped the identical
+        # "recent installs only" way the manual refresh button is (see
+        # FIRMWARE_SUBMISSION_RECENT_INSTALL_WINDOW's own comment for why
+        # that scope matters at all), not awaited inline: a slow GitHub
+        # round trip has no reason to hold up this recheck's own, more
+        # time-sensitive work above.
+        if self._recent_install_entity_ids_provider is not None:
+            self.hass.async_create_task(self._async_retry_recent_firmware_submissions())
+        # Same self-healing spirit, direct user feedback, 2026-11-27: an
+        # entity whose AI safety check never ran at all (not a genuine
+        # failure, see install_manager.py's own async_retry_missing_ai_checks
+        # docstring for why only this narrower case belongs on a timer,
+        # not every past failure too) could otherwise sit unchecked
+        # forever if nobody happens to click the manual refresh button.
+        # That method already schedules its own detached tasks and
+        # returns immediately, nothing to await here either.
+        if self._retry_failed_ai_checks is not None:
+            self._retry_failed_ai_checks()
+        # Same self-healing spirit again, direct user feedback, 2026-12-04:
+        # an already-logged History entry's own from/to real firmware
+        # version could otherwise sit un-backfilled forever if nobody
+        # happens to click the manual refresh button, even once the shared
+        # firmware-version table actually learns it. A plain in-memory peek
+        # over already-logged entries, no network call of its own -- cheap
+        # enough to just always run here, unlike the hourly sweep below.
+        if self._backfill_real_versions is not None and self._firmware_version_manager is not None:
+            await self._backfill_real_versions(self._firmware_version_manager)
+
+    def set_retry_failed_ai_checks(self, callback: Callable[[], None]) -> None:
+        """See self._retry_failed_ai_checks's own comment for why this is a
+        post-construction setter rather than a constructor argument."""
+        self._retry_failed_ai_checks = callback
+
+    def set_backfill_real_versions(self, callback: Callable[[FirmwareVersionManager], Awaitable[None]]) -> None:
+        """See self._backfill_real_versions's own comment for why this is a
+        post-construction setter rather than a constructor argument."""
+        self._backfill_real_versions = callback
+
+    async def _async_hourly_refresh(self, now: datetime) -> None:
+        """Same two force-refreshes the panel's own manual refresh button
+        always did (community-votes, firmware-version tables), now also on
+        their own automatic cadence -- direct user feedback, 2026-12-04:
+        "alles wat die refresh knop doet zou toch ook automatisch moeten".
+        Kept on its own, hour-long timer rather than folded into
+        _async_periodic_recheck's 15-minute one: both of these bypass
+        their own manager's hour-long freshness window on purpose (see
+        async_force_refresh_community_verdicts/
+        async_force_refresh_firmware_versions's own docstrings), so doing
+        that every 15 minutes for every entity would just be unnecessary
+        extra traffic against community-votes/the firmware-version tables,
+        for data that mostly hasn't changed since the last pass anyway."""
+        if self._community_verdict_manager is not None:
+            await self.async_force_refresh_community_verdicts()
+        if self._firmware_version_manager is not None:
+            recent_entity_ids = (
+                self._recent_install_entity_ids_provider()
+                if self._recent_install_entity_ids_provider is not None
+                else set()
+            )
+            await self.async_force_refresh_firmware_versions(recent_entity_ids)
+
+    async def _async_retry_recent_firmware_submissions(self) -> None:
+        """See _async_periodic_recheck's own call site for why this exists.
+        A plain per-entity loop, not async_force_refresh_firmware_versions
+        (which also force-refreshes display data for literally every
+        update entity, the right cost for a single manual click, not for
+        something that now also runs every _RECHECK_INTERVAL on its own)."""
+        if self._firmware_version_manager is None or self._recent_install_entity_ids_provider is None:
+            return
+        recent_entity_ids = self._recent_install_entity_ids_provider()
+        if not recent_entity_ids:
+            return
+        await asyncio.gather(
+            *(
+                self.async_check_firmware_version_submission_for_current_install(entity_id)
+                for entity_id in recent_entity_ids
+            )
+        )
 
     async def async_update_rules(
         self,
@@ -1090,6 +1380,28 @@ class UpdateManagerCoordinator:
         await self._force_ready_store.async_save(self._force_ready)
         await self.async_refresh_one(entity_id)
 
+    def remember_release_prerelease(self, owner: str, repo: str, tag_name: str, prerelease: bool) -> None:
+        """Called by websocket_api.py's own async_fetch_github_release_notes
+        as a side effect of a fetch it's already making for an unrelated
+        reason (release notes), never triggers one of its own. See
+        self._known_prereleases's own comment for why this is worth
+        remembering at all."""
+        if not tag_name:
+            return
+        self._known_prereleases[(owner, repo, strip_version_prefix(tag_name))] = prerelease
+
+    def _known_prerelease(self, release_url: str | None, version: str) -> bool:
+        """classify_version_size's own known_prerelease argument, from
+        whatever remember_release_prerelease has happened to learn so far
+        for this exact (repo, version). False (not "unknown", there's no
+        third state here) whenever release_url doesn't parse or nothing's
+        been learned about this version yet."""
+        parsed = parse_release_url(release_url)
+        if parsed is None:
+            return False
+        owner, repo, _ = parsed
+        return self._known_prereleases.get((owner, repo, strip_version_prefix(version)), False)
+
     async def async_rename_entity(self, old_entity_id: str, new_entity_id: str) -> None:
         """Relabels self.cache after a live HA entity registry rename --
         see __init__.py's own EVENT_ENTITY_REGISTRY_UPDATED listener.
@@ -1136,6 +1448,8 @@ class UpdateManagerCoordinator:
                 await self._available_since_store.async_save(self._available_since)
             if self._last_installed_version.pop(key, None) is not None:
                 self._last_installed_store.async_delay_save(lambda: self._last_installed_version, 1.0)
+            if self._force_ready.pop(key, None) is not None:
+                await self._force_ready_store.async_save(self._force_ready)
             return
 
         # Restart-recovery baseline advance + self-healing install
@@ -1265,26 +1579,59 @@ class UpdateManagerCoordinator:
             return
         await self._async_cache_active(entity_id, state, current, latest)
 
-    async def _async_get_available_since(self, entity_id: str, latest_version: str) -> datetime:
-        """The authoritative "when did `latest_version` first become this
-        entity's latest_version", read from self._available_since (see
-        __init__'s own comment) whenever it already has a record for this
-        exact version, so a later restart/availability blip/integration
-        reload can never quietly re-derive a different answer for a
-        version we've already anchored. Only falls through to
-        _async_available_since's best-effort recorder lookup the first
-        time this entity/version pair is ever seen, then remembers that
-        result from here on: a one-time backfill, not a lookup repeated
-        on every refresh."""
+    async def _async_get_available_since(self, entity_id: str, latest_version: str, size: Size) -> datetime:
+        """The authoritative "when did an update this size or smaller first
+        become available since the last real install", read from
+        self._available_since (see __init__'s own comment) whenever it
+        already has a record whose own max_size is still at least as big
+        as `size`, so a later restart/availability blip/integration reload
+        can never quietly re-derive a different answer, and a same-or-
+        smaller supersession (e.g. 2.0.0 -> 2.0.1, both "large" against the
+        same installed version) never restarts the clock either -- issue
+        #17, found live, 2026-11-22: resetting this on every version bump,
+        however small, could indefinitely postpone an update that happens
+        to get frequent small follow-up releases.
+
+        Only resets (falls through to _async_available_since's best-effort
+        recorder lookup, same as the very first time this entity is ever
+        seen) once `size` is genuinely bigger than the stored record's own
+        max_size -- a newly available version that turns out to be a
+        bigger jump than anything seen since the last install is a new
+        risk, and gets its own full consideration time rather than
+        inheriting a smaller update's nearly-spent one (direct user
+        feedback on issue #17, confirming this follow-up scenario)."""
         key = self._stable_key(entity_id)
         record = self._available_since.get(key)
-        if record is not None and record.get("version") == latest_version:
-            parsed = dt_util.parse_datetime(record.get("since", ""))
-            if parsed is not None:
-                return parsed
+        if record is not None:
+            stored_max_size: str | None = record.get("max_size")
+            # None covers both a record persisted before this field existed
+            # and async_reset_available_since's own deliberate re-anchor
+            # (just as fresh a start as a brand-new entity, nothing yet to
+            # compare `size` against either) -- either way, trust this
+            # anchor once more and start tracking max_size from here on,
+            # rather than treating "no recorded size yet" as license to
+            # reset.
+            if stored_max_size is None or size_rank(size) <= size_rank(cast(Size, stored_max_size)):
+                parsed = dt_util.parse_datetime(record.get("since", ""))
+                if parsed is not None:
+                    # Keeps the running maximum, never shrinks it: a smaller
+                    # follow-up release must not lower the bar a later,
+                    # genuinely bigger jump gets compared against (that's
+                    # exactly the issue #17 regression this method's own
+                    # docstring exists to prevent).
+                    new_max_size = stored_max_size if stored_max_size is not None and size_rank(cast(Size, stored_max_size)) >= size_rank(size) else size
+                    if record.get("version") != latest_version or stored_max_size != new_max_size:
+                        record["version"] = latest_version
+                        record["max_size"] = new_max_size
+                        await self._available_since_store.async_save(self._available_since)
+                    return parsed
 
         available_since = await _async_available_since(self.hass, entity_id, latest_version)
-        self._available_since[key] = {"version": latest_version, "since": available_since.isoformat()}
+        self._available_since[key] = {
+            "version": latest_version,
+            "since": available_since.isoformat(),
+            "max_size": size,
+        }
         await self._available_since_store.async_save(self._available_since)
         return available_since
 
@@ -1304,7 +1651,13 @@ class UpdateManagerCoordinator:
         next staging check for this exact to_version reads this record
         before ever falling through to a fresh recorder lookup, so this new
         anchor sticks instead of being silently re-derived back to the
-        original, pre-postponement date."""
+        original, pre-postponement date.
+
+        No max_size set here on purpose: _async_get_available_since treats
+        that the same as a pre-issue-#17 record, trusting this fresh anchor
+        once more and starting to track max_size from whatever size is
+        checked next, exactly the clean-slate re-anchor this method is
+        already documented above to be."""
         key = self._stable_key(entity_id)
         self._available_since[key] = {"version": to_version, "since": dt_util.utcnow().isoformat()}
         await self._available_since_store.async_save(self._available_since)
@@ -1314,7 +1667,7 @@ class UpdateManagerCoordinator:
         return record is not None and record.get("version") == latest
 
     def _staging_result(
-        self, entity_id: str, latest: str, size: str, available_since: datetime, now: datetime, rules: StagingRules
+        self, entity_id: str, latest: str, size: Size, available_since: datetime, now: datetime, rules: StagingRules
     ) -> StagingResult:
         """The panel's own "Ready now" button (see self._force_ready's own
         comment) overrides the normal wait-days verdict for this one
@@ -1327,7 +1680,7 @@ class UpdateManagerCoordinator:
         return evaluate_staging(size, available_since, now, rules)
 
     def _staged_result(
-        self, entity_id: str, latest: str, size: str, available_since: datetime, now: datetime, rules: StagingRules
+        self, entity_id: str, latest: str, size: Size, available_since: datetime, now: datetime, rules: StagingRules
     ) -> StagingResult:
         """_staging_result's own wait-based verdict, with the postponement
         schedule (issue #4) composed on top of it -- shared by
@@ -1361,7 +1714,15 @@ class UpdateManagerCoordinator:
             # override existing specifically to skip past that too, not
             # just past the wait-days math.
             return result
-        wait_deadline = available_since + wait_for_size(rules, size)
+        # Provably non-None here: evaluate_staging (inside
+        # _staging_result above) only ever produces "ready"/"waiting",
+        # the two statuses the early return at this method's own top
+        # already filtered down to, when its own, identically-sourced
+        # wait_for_size(rules, size) call came back non-None (a None wait
+        # means "blocked" instead, see evaluate_staging's own body).
+        wait = wait_for_size(rules, size)
+        assert wait is not None
+        wait_deadline = available_since + wait
         return self._apply_schedule_gate(result, wait_deadline, now)
 
     def _apply_schedule_gate(self, result: StagingResult, wait_deadline: datetime, now: datetime) -> StagingResult:
@@ -1421,7 +1782,7 @@ class UpdateManagerCoordinator:
         return StagingResult("waiting", target - now)
 
     def _resolve_ready_since(
-        self, entity_id: str, latest: str, size: str, available_since: datetime, rules: StagingRules, status: str
+        self, entity_id: str, latest: str, size: Size, available_since: datetime, rules: StagingRules, status: str
     ) -> str | None:
         """The real instant this entity/version pair actually stopped
         "waiting" -- shown on the panel's own "Ready to update" timeline
@@ -1544,6 +1905,17 @@ class UpdateManagerCoordinator:
             return {"status": "skipped", **_NO_TIMING_FIELDS}
         return self._derive_status_fields(cached["entity_id"], cached, now or dt_util.utcnow())
 
+    def _held_back_by_community(self, entity_id: str, trusted_vote: str | None, verdict: dict | None) -> bool:
+        """community_blocks_auto_install, with this coordinator's own
+        whitelisted_entities already applied -- shared by export_entry,
+        _async_refresh_community_verdict, and _cache_skipped below, each
+        of which otherwise repeated this exact 3-argument call (found by
+        /simplify review). See announcer.community_blocks_auto_install's
+        own docstring for what this field itself means."""
+        return community_blocks_auto_install(
+            trusted_vote, (verdict or {}).get("problematic_count", 0), _is_whitelisted_for_auto_install(entity_id, self.whitelisted_entities)
+        )
+
     def export_entry(self, cached: dict, now: datetime | None = None) -> dict:
         """One cache entry's own facts, with status/remaining_seconds/
         ready_at overridden by status_now's own fresh derivation -- the one
@@ -1553,7 +1925,16 @@ class UpdateManagerCoordinator:
         return {**cached, **self.status_now(cached, now)}
 
     async def _async_cache_active(self, entity_id: str, state: State, current: str, latest: str) -> None:
-        size = classify_version_size(current, latest)
+        # Corrected, not the raw state attribute: _known_prerelease's own
+        # lookup must agree with whichever (owner, repo) remember_release_
+        # prerelease actually recorded under, which is itself built from
+        # this same corrected URL (the frontend/websocket_api.py's own
+        # release-notes fetch always works from release_url_for_entity's
+        # own output, never the raw attribute. Core's own native
+        # release_url isn't even a GitHub URL at all, so the raw attribute
+        # would never match anything remembered for it.
+        corrected_release_url = release_url_for_entity(self.hass, entity_id, state.attributes.get("release_url"), latest)
+        size = classify_version_size(current, latest, known_prerelease=self._known_prerelease(corrected_release_url, latest))
         now = dt_util.utcnow()
         # Uses this entry's actual configured rules (settings panel), not
         # always the hardcoded defaults -- a user may have given "large" a
@@ -1565,7 +1946,7 @@ class UpdateManagerCoordinator:
         if configured_wait is None:
             available_since = now
         else:
-            available_since = await self._async_get_available_since(entity_id, latest)
+            available_since = await self._async_get_available_since(entity_id, latest, size)
         # available_since is still computed normally above either way, it's
         # a real fact used elsewhere (History); only the derived status/
         # remaining is overridden, see _staging_result's own comment.
@@ -1603,24 +1984,41 @@ class UpdateManagerCoordinator:
                     entity_id, state.attributes.get("release_url"), latest, current
                 )
             )
+        # Whatever's already cached, synchronously, no fetch -- same
+        # reasoning as community_verdict above. Read-only: this never
+        # submits anything to community-votes, see
+        # _async_refresh_firmware_version_display's own docstring for why
+        # submission is deliberately triggered elsewhere (an install-
+        # completion listener), not from here.
+        installed_version_real, latest_version_real, _ = real_versions_for_entity(
+            self.hass, entity_id, current, latest, self._firmware_version_manager
+        )
+        if self._firmware_version_manager is not None:
+            self.hass.async_create_task(
+                self._async_refresh_firmware_version_display(entity_id, current, latest)
+            )
         self.cache[entity_id] = {
             "entity_id": entity_id,
             "installed_version": current,
             "latest_version": latest,
             "version_size": size,
+            "installed_version_real": installed_version_real,
+            "latest_version_real": latest_version_real,
+            "version_size_real": _version_size_real(installed_version_real, latest_version_real),
             "status": self._status_with_postponed_override(entity_id, result.status),
             **_cache_timing_fields(result, now),
             "ready_since": ready_since,
             "installable": installable,
             # Corrected here (not left to the frontend to read state.attributes
-            # itself) specifically for Core -- see corrected_release_url's own
+            # itself) specifically for Core -- see release_url_for_entity's own
             # docstring for the real bug this fixes: Core's own native
             # release_url is a fixed "always latest" URL, never version-
             # specific, useless for the GitHub release-notes fallback fetch
             # and actively wrong once a newer version comes out. A no-op for
             # every other entity (OS/Supervisor/anything else), returns
-            # whatever state already had.
-            "release_url": corrected_release_url(entity_id, state.attributes.get("release_url"), latest),
+            # whatever state already had. Computed once, above, and reused
+            # here rather than calling this twice.
+            "release_url": corrected_release_url,
             # Exposed mainly so the recorder lookup above can actually be
             # checked by hand (diagnostics download) instead of only being
             # inferable from status/remaining_seconds.
@@ -1657,6 +2055,14 @@ class UpdateManagerCoordinator:
             # explain a block on the still-pending update itself.
             "trusted_vote": trusted_vote,
             "trusted_voters_matched": trusted_voters_matched,
+            # Computed once here, server-side, from the same inputs the
+            # panel already has. Replaces its own former client-side
+            # copy of this exact precedence (communityBlocksAutoInstall,
+            # found duplicating announcer.py's own effective_auto_install_state
+            # by code review, 2026-07-29). See
+            # announcer.community_blocks_auto_install's own docstring for
+            # the two real bugs that duplication already produced once.
+            "held_back_by_community": self._held_back_by_community(entity_id, trusted_vote, community_verdict),
         }
 
     async def _async_refresh_community_verdict(
@@ -1690,15 +2096,56 @@ class UpdateManagerCoordinator:
         trusted_vote, trusted_voters_matched = self._community_verdict_manager.peek_cached_trusted_vote(
             entity_id, latest, installed_version
         )
+        self.patch_cached_community_verdict(
+            entity_id, latest, verdict, trusted_vote, trusted_voters_matched, installed_version=installed_version
+        )
+
+    def patch_cached_community_verdict(
+        self,
+        entity_id: str,
+        latest_version: str,
+        verdict: dict,
+        trusted_vote: str | None,
+        trusted_voters_matched: list[str],
+        *,
+        installed_version: str | None = None,
+    ) -> None:
+        """Writes an already-fetched, live community-verdict result into
+        entity_id's own cache entry, the same fields
+        _async_refresh_community_verdict's own background task already
+        patches (that method now just calls this directly, found by
+        /simplify while adding the second caller below) -- shared with
+        websocket_api.py's own verdict_for_version handler, direct user
+        feedback, 2026-12-04: a dialog that opens for a pending update
+        already pays for a genuinely live, uncached vote fetch of its own
+        (see that handler's own docstring for why), but used to just throw
+        that answer away once the dialog closed instead of also updating
+        the row's own badge with it -- "(Dure) data weggooien is sowieso
+        een dom idee".
+
+        Guarded the same way the original inline version was: only applied
+        while the cache entry still refers to the exact same jump this
+        result is actually for (entity_id's own cache entry may have moved
+        on, e.g. a newer version, by the time a slower caller's fetch
+        resolves). installed_version is optional, left unchecked by
+        websocket_api.py's own caller, which has no specific installed_version
+        of its own to compare against (the dialog fetches by entity_id +
+        target version alone) -- latest_version alone is still enough to
+        catch the one case that matters there too, a newer version having
+        since appeared."""
         cached = self.cache.get(entity_id)
-        if (
-            cached is not None
-            and cached.get("latest_version") == latest
-            and cached.get("installed_version") == installed_version
-        ):
-            cached["community_verdict"] = verdict
-            cached["trusted_vote"] = trusted_vote
-            cached["trusted_voters_matched"] = trusted_voters_matched
+        if cached is None or cached.get("latest_version") != latest_version:
+            return
+        if installed_version is not None and cached.get("installed_version") != installed_version:
+            return
+        cached["community_verdict"] = verdict
+        cached["trusted_vote"] = trusted_vote
+        cached["trusted_voters_matched"] = trusted_voters_matched
+        # Kept in sync with the fields above, not just set once at the
+        # initial cache build: this is what makes community_verdict/
+        # trusted_vote go stale in the first place, held_back_by_community
+        # would silently follow if left alone here.
+        cached["held_back_by_community"] = self._held_back_by_community(entity_id, trusted_vote, verdict)
 
     async def async_force_refresh_community_verdicts(self) -> None:
         """Bypasses CommunityVerdictManager's own hour-long freshness window
@@ -1737,6 +2184,371 @@ class UpdateManagerCoordinator:
 
         await asyncio.gather(*(_refresh_one(entity_id, cached) for entity_id, cached in list(self.cache.items())))
 
+    async def _async_refresh_firmware_version_display(
+        self, entity_id: str, installed_version: str | None, latest_version: str | None, *, force: bool = False
+    ) -> None:
+        """Its own task, fired from _async_cache_active's own synchronous-
+        peek block, same "patch in place once the real fetch resolves"
+        shape as _async_refresh_community_verdict -- purely read-only
+        display refresh, never submits anything. Harmless no-op for a
+        non-Zigbee entity, or one with no device at all --
+        real_versions_for_entity's own early returns handle that.
+
+        Submission is deliberately NOT triggered from here (or from any
+        other per-tick/per-refresh hook): direct user feedback, 2026-11-24,
+        after a real first-boot burst where every pre-existing Zigbee
+        device on the network submitted at once, purely because this
+        feature had simply never checked them before -- not because
+        anything had actually just changed. Submission now only ever fires
+        in reaction to a genuine install completing, see
+        async_check_firmware_version_submission below, registered as this
+        coordinator's own install listener.
+
+        force=True bypasses FirmwareVersionManager's own hour-long
+        freshness window -- see async_force_refresh_firmware_versions
+        below, the only caller that ever passes this."""
+        if self._firmware_version_manager is None:
+            return
+        manufacturer_model_id = resolve_zigbee_manufacturer_model_for_entity(self.hass, entity_id)
+        if manufacturer_model_id is None:
+            return
+        manufacturer, model_id = manufacturer_model_id
+
+        await self._firmware_version_manager.async_get_versions(manufacturer, model_id, force=force)
+        installed_version_real, latest_version_real, _ = real_versions_for_entity(
+            self.hass,
+            entity_id,
+            installed_version,
+            latest_version,
+            self._firmware_version_manager,
+            manufacturer_model_id=manufacturer_model_id,
+        )
+
+        cached = self.cache.get(entity_id)
+        if (
+            cached is not None
+            and cached.get("latest_version") == latest_version
+            and cached.get("installed_version") == installed_version
+        ):
+            cached["installed_version_real"] = installed_version_real
+            cached["latest_version_real"] = latest_version_real
+            cached["version_size_real"] = _version_size_real(installed_version_real, latest_version_real)
+
+    async def async_force_refresh_firmware_versions(self, recent_entity_ids: set[str]) -> None:
+        """Bypasses FirmwareVersionManager's own hour-long freshness window
+        and immediately re-evaluates every update entity's own display data,
+        not just currently-active ones (see
+        _async_refresh_firmware_version_display's own docstring for why
+        this can't be scoped to self.cache the way
+        async_force_refresh_community_verdicts is), same "a manual
+        refresh should do both kinds of refresh, not just read whatever's
+        already cached" intent as that method, direct user feedback.
+
+        Also retries the submission check, reusing
+        async_check_firmware_version_submission_for_current_install
+        exactly as install_manager.py's own async_dispatch_install does,
+        direct user feedback, 2026-11-25: the install-completion listener's
+        own grace period (_FIRMWARE_SUBMISSION_INTERVIEW_GRACE) is a
+        bounded, one-shot wait, not a retry loop, by design, so a
+        Zigbee2MQTT device that hasn't re-interviewed by the time it
+        elapses never gets a second chance on its own. A manual refresh
+        click gives the user one, on demand, without waiting for another
+        install.
+
+        Scoped to recent_entity_ids (websocket_api.py's own caller, from
+        install_log.py's own entity_ids_installed_since), not every
+        entity found live, 2026-11-25: this used to retry the submission
+        check for literally every Zigbee update entity on every refresh
+        click, and a real refresh ended up submitting three completely
+        unrelated devices at once, each one installed weeks earlier,
+        purely because nothing had ever checked them before, the exact
+        "every pre-existing device submits at once" risk this feature was
+        always meant to stay away from (see
+        _async_refresh_firmware_version_display's own docstring below),
+        just reached by a different door than the one already guarded
+        against. A manual click being deliberate doesn't make submitting
+        on behalf of a device the user wasn't even looking at any less
+        surprising. Display refresh itself stays unscoped (read-only,
+        no external side effect either way)."""
+        if self._firmware_version_manager is None:
+            return
+
+        async def _refresh_one(entity_id: str) -> None:
+            state = self.hass.states.get(entity_id)
+            if state is None:
+                return
+            await self._async_refresh_firmware_version_display(
+                entity_id,
+                state.attributes.get("installed_version"),
+                state.attributes.get("latest_version"),
+                force=True,
+            )
+            if entity_id in recent_entity_ids:
+                await self.async_check_firmware_version_submission_for_current_install(entity_id)
+
+        await asyncio.gather(
+            *(_refresh_one(entity_id) for entity_id in self.hass.states.async_entity_ids("update"))
+        )
+
+    async def async_check_firmware_version_submission(
+        self, entity_id: str, old_version: str | None, old_version_real: str | None
+    ) -> None:
+        """Registered as this coordinator's own install listener (see
+        __init__.py's own call to async_add_install_listener) -- the only
+        place a firmware-version pairing is ever submitted from, fired
+        once per genuine install completion, never from a general per-tick
+        scan (see _async_refresh_firmware_version_display's own docstring
+        for why that distinction matters, direct user feedback, 2026-11-24).
+
+        old_version/old_version_real are this same entity's own
+        just-left-behind raw integer and its real version if already known
+        -- see the extra same_value_for_different_raw check below for why
+        this specific pair matters, on top of real_versions_for_entity's
+        own cross-table check.
+
+        Waits _FIRMWARE_SUBMISSION_INTERVIEW_GRACE before checking: a
+        Zigbee2MQTT-managed device's own `sw_version` typically only
+        catches up with its freshly-installed firmware once Z2M has
+        re-interviewed it, which doesn't necessarily happen in the same
+        instant installed_version itself changes -- a bounded, one-shot
+        wait, not a retry loop; missing the window just means this one
+        occurrence goes unlearned, no different from today's status quo
+        before this feature existed at all.
+
+        submission_candidate (see firmware_version_discovery.py's own
+        real_versions_for_entity) already guarantees community-votes'
+        workflow would accept this cleanly -- a real version-shaped string,
+        and a raw integer genuinely missing from the table, never one that
+        conflicts with an already-recorded value -- so by the time this
+        actually submits, there's nothing left for the Action to reject.
+        That cross-table check can't catch everything though: a model's
+        very first-ever submission has nothing in the table yet to
+        disagree with, so a Zigbee2MQTT device whose own sw_version got
+        stuck right after this exact install (confirmed live, 2026-11-24,
+        direct user feedback: "hoe voorkomen we dat we te vroeg een nieuw
+        nummer aan dezelfde (oude?) versie koppelen?") would otherwise
+        sail straight through. old_version/old_version_real close that
+        specific gap: compared against the new candidate below the same
+        way real_versions_for_entity already compares a jump's own two
+        sides, using this one device's own just-left-behind reading
+        instead of the shared table, which needs no pre-existing entry at
+        all to catch a repeat.
+
+        No local "did I already submit this" record at all (an earlier
+        version of this had one, Store-backed) -- replaced with a live
+        GitHub check right before ever submitting (see
+        firmware_version_submit.py's own async_has_pending_submission),
+        direct user feedback, 2026-11-24: "kunnen we dit niet slimmer
+        maken? zodat we die cache niet nodig hebben?". The table itself is
+        force-refreshed first (bypassing its own hour-long cache) for the
+        same reason -- the authoritative, always-live source is checked
+        directly instead of trusting local state to still be accurate."""
+        if self._firmware_version_manager is None:
+            return
+        if resolve_zigbee_manufacturer_model_for_entity(self.hass, entity_id) is None:
+            return
+        await asyncio.sleep(_FIRMWARE_SUBMISSION_INTERVIEW_GRACE.total_seconds())
+
+        state = self.hass.states.get(entity_id)
+        if state is None:
+            return
+        installed_version = state.attributes.get("installed_version")
+        latest_version = state.attributes.get("latest_version")
+        manufacturer_model_id = resolve_zigbee_manufacturer_model_for_entity(self.hass, entity_id)
+        if manufacturer_model_id is None:
+            return
+        manufacturer, model_id = manufacturer_model_id
+
+        await self._firmware_version_manager.async_get_versions(manufacturer, model_id, force=True)
+        _, _, submission_candidate = real_versions_for_entity(
+            self.hass,
+            entity_id,
+            installed_version,
+            latest_version,
+            self._firmware_version_manager,
+            manufacturer_model_id=manufacturer_model_id,
+        )
+        if submission_candidate is None:
+            return
+        _, _, raw_version, real_version, _ = submission_candidate
+        if same_value_for_different_raw(
+            parse_zigbee_ota_version(old_version), old_version_real, raw_version, real_version
+        ):
+            return
+        await self._async_submit_firmware_candidate(entity_id, submission_candidate)
+
+    async def async_check_firmware_version_submission_for_current_install(self, entity_id: str) -> None:
+        """Called from install_manager.py's own async_dispatch_install,
+        right before the actual update.install service call for a genuine
+        install (manual, auto, or a queued rollout entry, every real
+        install path funnels through that one call), and from
+        async_force_refresh_firmware_versions above (a manual refresh
+        click's own retry), the counterpart to
+        async_check_firmware_version_submission above, but for the version
+        about to be left behind rather than the one an install just
+        produced.
+
+        Why this needs its own path: submission has normally only ever
+        reacted to a genuine install *completing*, learning
+        whatever version an install just produced. A device's starting
+        firmware, whatever it was already running before this feature
+        (or this entity) was ever observed completing an install here,
+        never gets that same reactive moment, and once the device actually
+        updates away from it, its live sw_version can never attest to that
+        raw integer again (see firmware_version_discovery.py's own module
+        docstring: a device's own sw_version only ever describes what it's
+        running *right now*). Dispatch time, right before the version
+        actually changes, is the last possible moment that pairing is still
+        observable at all.
+
+        No sleep, unlike the grace period above: this version has already
+        been settled on for a while (not just freshly flashed), so there's
+        no analogous "hasn't been re-interviewed yet" risk to wait out. No
+        old_version comparison either, that one exists purely to catch a
+        just-flashed, not-yet-settled sw_version repeating what it reported
+        for the version it just left; there's no such freshly-changed state
+        here at all, this reads the one that's about to become old.
+        "Already have it" is still covered for free, same as any other
+        candidate: real_versions_for_entity's own submission_candidate is
+        only ever set when the raw integer is genuinely missing from the
+        table (see that function's own docstring).
+
+        Safe to call from anywhere already awaited (both callers above),
+        since nothing races the state read below here. install_manager.py's
+        own async_dispatch_install is different: there, the state read
+        needs to happen synchronously before update.install, not from
+        inside a detached background task awaited later, so it calls
+        snapshot_firmware_version_submission_candidate and
+        async_submit_firmware_version_submission_candidate (both below)
+        directly instead of this combined method, split for exactly that
+        reason (found by code review: a detached task calling this combined
+        method could run its own state read at any point during or after
+        that same install, seeing the entity's already-updated
+        installed_version/latest_version instead of the ones this is
+        actually meant to capture)."""
+        snapshot = self.snapshot_firmware_version_submission_candidate(entity_id)
+        if snapshot is None:
+            return
+        await self.async_submit_firmware_version_submission_candidate(entity_id, snapshot)
+
+    def snapshot_firmware_version_submission_candidate(
+        self, entity_id: str
+    ) -> tuple[str, str, str | None, str | None] | None:
+        """The synchronous part of
+        async_check_firmware_version_submission_for_current_install above
+        (see its own docstring for why this is split out): (manufacturer,
+        model_id, installed_version, latest_version) for entity_id's own
+        current firmware pairing, or None when there's nothing to check at
+        all (not a Zigbee-identified entity, or firmware tracking isn't
+        configured). Must be captured synchronously, before anything else
+        changes entity_id's own live state."""
+        if self._firmware_version_manager is None:
+            return None
+        manufacturer_model_id = resolve_zigbee_manufacturer_model_for_entity(self.hass, entity_id)
+        if manufacturer_model_id is None:
+            return None
+        state = self.hass.states.get(entity_id)
+        if state is None:
+            return None
+        manufacturer, model_id = manufacturer_model_id
+        return manufacturer, model_id, state.attributes.get("installed_version"), state.attributes.get("latest_version")
+
+    async def async_submit_firmware_version_submission_candidate(
+        self, entity_id: str, snapshot: tuple[str, str, str | None, str | None]
+    ) -> None:
+        """The async, network-bound part of
+        async_check_firmware_version_submission_for_current_install above
+        (see its own docstring for why this is split out): checks a
+        snapshot already captured by
+        snapshot_firmware_version_submission_candidate against the shared
+        firmware-versions table and submits it if it's genuinely new.
+        Nothing here reads entity_id's live state anymore, so this is the
+        one part that's actually safe to run from a detached background
+        task."""
+        manufacturer, model_id, installed_version, latest_version = snapshot
+        await self._firmware_version_manager.async_get_versions(manufacturer, model_id, force=True)
+        _, _, submission_candidate = real_versions_for_entity(
+            self.hass,
+            entity_id,
+            installed_version,
+            latest_version,
+            self._firmware_version_manager,
+            manufacturer_model_id=(manufacturer, model_id),
+        )
+        if submission_candidate is None:
+            return
+        await self._async_submit_firmware_candidate(entity_id, submission_candidate)
+
+    async def _async_submit_firmware_candidate(
+        self, entity_id: str, submission_candidate: tuple[str, str, int, str, str | None]
+    ) -> None:
+        """The actual GitHub submission, shared by both
+        async_check_firmware_version_submission (reacting to a completed
+        install) and async_check_firmware_version_submission_for_current_install
+        (reacting to one about to start), found by /simplify-style review
+        while adding the second caller: identical auth/lock/authoritative-
+        check/submit sequence, only how submission_candidate itself gets
+        produced differs between the two."""
+        submission_manufacturer, submission_model_id, raw_version, real_version, submission_model_name = submission_candidate
+        if self._github_auth_manager is None:
+            return
+        # Serializes every submission this one instance ever attempts,
+        # regardless of key -- found live, 2026-11-24: two devices sharing
+        # a model but sitting on two different (both genuinely new) raw
+        # versions each target the same remote firmware-versions/<manufacturer>/
+        # <model_id>.json file, a real write race community-votes' own retry
+        # logic doesn't always absorb under enough simultaneous load.
+        # Submissions are rare (only ever once per genuine install), so
+        # serializing all of them costs nothing in practice.
+        async with self._firmware_submission_lock:
+            if not self._github_auth_manager.is_linked:
+                return
+            access_token = await self._github_auth_manager.async_get_valid_access_token()
+            if access_token is None:
+                return
+            try:
+                # Authoritative, not FirmwareVersionManager's own cached
+                # table (already re-checked above via force=True, but that
+                # still reads raw.githubusercontent.com, a CDN confirmed to
+                # lag a just-written file by minutes -- direct user
+                # feedback, 2026-11-24: "als het al bekend is is een issue
+                # niet nodig". Re-verifying against GitHub's own backend
+                # directly, right here, right before ever submitting,
+                # catches a pairing this exact household (or another)
+                # already wrote moments ago that the cached table simply
+                # hasn't caught up to yet.
+                authoritative_path = (
+                    f"firmware-versions/{submission_manufacturer}/{slugify_zigbee_model(submission_model_id)}.json"
+                )
+                authoritative_table = (
+                    await async_fetch_authoritative_json(self.hass, access_token, authoritative_path) or {}
+                )
+                if str(raw_version) in authoritative_table:
+                    return
+                if await async_has_pending_submission(
+                    self.hass, access_token, submission_manufacturer, submission_model_id, raw_version
+                ):
+                    # Already submitted (by this instance moments ago, or
+                    # another one entirely) and still being processed --
+                    # let that one run its course instead of duplicating it.
+                    return
+                await async_submit_firmware_version(
+                    self.hass,
+                    access_token,
+                    submission_manufacturer,
+                    submission_model_id,
+                    raw_version,
+                    real_version,
+                    self._integration_version or "unknown",
+                    model_name=submission_model_name,
+                )
+            except Exception:
+                # Silent, debug-level only -- this fires automatically,
+                # with no human decision moment behind it to surface an
+                # error to, same reasoning as firmware_version_submit.py's
+                # own docstring.
+                _LOGGER.debug("Couldn't submit firmware version for %s", entity_id, exc_info=True)
+
     async def _cache_skipped(self, entity_id: str, state: State, current: str, latest: str) -> None:
         # No staging computation here (state itself is "off", not "on" --
         # never ran through _async_cache_active), but available_since is
@@ -1761,7 +2573,13 @@ class UpdateManagerCoordinator:
         # pending update.
         previous = self.cache.get(entity_id)
         record = self._available_since.get(self._stable_key(entity_id))
-        if record is not None and record.get("version") == latest:
+        # No exact-version match required (issue #17's own fix, applied
+        # here too for the same reason): this is a plain read of whatever
+        # _async_get_available_since's own logic already decided is the
+        # right anchor, not a second opinion of its own, so there's nothing
+        # left to re-derive a fresher value for even when the exact target
+        # version has moved on since.
+        if record is not None:
             available_since = record["since"]
         else:
             available_since = previous["available_since"] if previous else dt_util.utcnow().isoformat()
@@ -1773,19 +2591,31 @@ class UpdateManagerCoordinator:
         # Same already-accepted imprecision as before (neither checks
         # previous's own latest_version still matches).
         ready_since = previous.get("ready_since") if previous else None
+        # Corrected, same reasoning as _async_cache_active's own comment on
+        # this exact line: the raw state attribute can't ever match what
+        # remember_release_prerelease recorded for this entity.
+        corrected_release_url = release_url_for_entity(self.hass, entity_id, state.attributes.get("release_url"), latest)
         self.cache[entity_id] = {
             "entity_id": entity_id,
             "installed_version": current,
             "latest_version": latest,
-            "version_size": classify_version_size(current, latest),
+            "version_size": classify_version_size(current, latest, known_prerelease=self._known_prerelease(corrected_release_url, latest)),
+            # Not fetched for a skipped entity, same "not this slice's
+            # target" reasoning as community_verdict just below -- only
+            # ever carried over from previous.
+            "installed_version_real": previous.get("installed_version_real") if previous else None,
+            "latest_version_real": previous.get("latest_version_real") if previous else None,
+            "version_size_real": previous.get("version_size_real") if previous else None,
             "status": "skipped",
             **_NO_TIMING_FIELDS,
             "ready_since": ready_since,
             "installable": bool(state.attributes.get("supported_features", 0) & UpdateEntityFeature.INSTALL),
             # Same correction as _async_cache_active's own -- see
-            # corrected_release_url's own docstring. Every cache entry gets
+            # release_url_for_entity's own docstring. Every cache entry gets
             # the same shape (see this method's own comment further down).
-            "release_url": corrected_release_url(entity_id, state.attributes.get("release_url"), latest),
+            # Computed once, above, and reused here rather than calling
+            # this twice.
+            "release_url": corrected_release_url,
             "available_since": available_since,
             "auto_install_excluded": _is_excluded_from_auto_install(entity_id, self.excluded_entities),
             "auto_install_whitelisted": _is_whitelisted_for_auto_install(entity_id, self.whitelisted_entities),
@@ -1800,4 +2630,14 @@ class UpdateManagerCoordinator:
             # key still present so every cache entry has the same shape,
             # see _async_cache_active's own comment.
             "community_verdict": previous.get("community_verdict") if previous else None,
+            # trusted_vote itself isn't tracked as its own top-level field
+            # here (this entry has no live community-verdict refresh of
+            # its own to keep it current), only ever carried over from
+            # previous the same way community_verdict just above already
+            # is, purely to feed this one computation.
+            "held_back_by_community": self._held_back_by_community(
+                entity_id,
+                previous.get("trusted_vote") if previous else None,
+                previous.get("community_verdict") if previous else None,
+            ),
         }

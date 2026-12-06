@@ -88,7 +88,7 @@
     #chips .chip { white-space: nowrap; font-size: 13px; padding: 7px 12px; background: rgba(10, 18, 40, 0.92); }
     #chips:not(.open) .chip:not(.on) { display: none; }
     #chips .chip.on::after { content: " \25BE"; }  #chips.open .chip.on::after { content: " \25B4"; }
-    #side { padding: 4px 10px 16px; overflow: visible; }
+    #side { padding: 4px 10px calc(104px + env(safe-area-inset-bottom)); overflow: visible; }
     #fill { display: none; }
   }
 </style>

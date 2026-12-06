@@ -93,6 +93,24 @@
         "require_admin": true,
         "show_in_sidebar": false,
         "mode": "storage"
+      },
+      {
+        "id": "house_weather",
+        "url_path": "house-weather",
+        "title": "Weather",
+        "icon": "mdi:weather-partly-cloudy",
+        "show_in_sidebar": false,
+        "require_admin": false,
+        "mode": "storage"
+      },
+      {
+        "id": "cctv_only",
+        "url_path": "cctv-only",
+        "title": "CCTV (window)",
+        "icon": "mdi:cctv",
+        "require_admin": false,
+        "show_in_sidebar": false,
+        "mode": "storage"
       }
     ]
   }

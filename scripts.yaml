@@ -319,3 +319,61 @@ cycle_scenes:
         entity_id: '{{ index_helper }}'
       data:
         value: '{{ (i + 1) % n }}'
+house_history:
+  alias: House history
+  description: 'Look up what happened at the house in the past: camera visits (people,
+    cars, couriers, cats, birds, with recognised family names), doorbell button presses,
+    and when the doors, windows, shed door or parcel delivery box were opened and
+    for how long. Use it for any question about earlier today, yesterday or the last
+    few days, e.g. ''did anyone come to the door'', ''when was the back door opened'',
+    ''was the parcel box opened''. Returns a summary with times as DD-MM HH:MM in
+    Irish time, newest first, plus counts per camera or door.'
+  icon: mdi:history
+  mode: parallel
+  max: 5
+  fields:
+    what:
+      name: What
+      description: cameras = camera visits and doorbell presses; doors = door, window,
+        shed and parcel box openings; both = everything.
+      required: true
+      default: both
+      selector:
+        select:
+          options:
+          - cameras
+          - doors
+          - both
+    hours:
+      name: Hours back
+      description: How far back to look, in hours (1 to 168). For 'today' use the
+        hours since midnight; 24 = the last day; 168 = the last week.
+      required: true
+      default: 24
+      selector:
+        number:
+          min: 1
+          max: 168
+          mode: box
+    target:
+      name: Only
+      description: 'Optional filter: one camera (Doorbell, Front Car, Front Van, Rear
+        Door, Rear Shed), one kind of object (person, car, cat, bird, package), or
+        one door or window (front door, back door, patio door, shed door, parcel delivery
+        box, back window, office window, sitting room window, colm window, cian window,
+        aoife window). Leave empty for everything.'
+      required: false
+      selector:
+        text: {}
+  sequence:
+  - alias: Ask Node-RED for the history
+    action: rest_command.assist_history
+    data:
+      what: '{{ what | default(''both'') }}'
+      hours: '{{ hours | default(24) }}'
+      target: '{{ target | default('''') }}'
+    response_variable: resp
+  - variables:
+      result: '{{ {''ok'': resp.status == 200, ''history'': resp.content} }}'
+  - stop: History returned
+    response_variable: result

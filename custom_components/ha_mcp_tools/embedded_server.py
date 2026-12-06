@@ -15,9 +15,8 @@ ha-mcp server:
 * tears the thread down cleanly, and on entry removal deletes the account and
   token an older release provisioned (never the administrator's own).
 
-Everything the server needs from ha-mcp is imported **inside the worker thread**,
-after the required non-secret environment variables are staged, so importing this
-module never pulls in ``ha_mcp`` (which may not be installed yet) and never runs
+Server-package imports happen **inside the worker thread** after its required
+non-secret environment is staged, so this module never pulls in ``ha_mcp`` or runs
 before the connection is in place. The loopback URL and the admin token are handed
 to ha-mcp **in memory** via ``ha_mcp.config.set_embedded_connection`` — never
 through ``os.environ`` — so the admin token can never be read from the shared HA
@@ -43,10 +42,10 @@ from urllib.parse import urlparse
 
 from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant
-from homeassistant.loader import async_get_integration
 from homeassistant.requirements import (
     RequirementsNotFound,
     async_process_requirements,
+    pip_kwargs,
 )
 from homeassistant.util.package import is_virtual_env
 from packaging.requirements import InvalidRequirement, Requirement
@@ -60,7 +59,6 @@ from .const import (
     DEFAULT_BIND_HOST,
     DEFAULT_ENABLE_LLM_API,
     DEFAULT_LOOPBACK_URL,
-    DEFAULT_PIP_SPEC,
     DEFAULT_SERVER_PORT,
     DIST_NAME_DEV,
     DIST_NAME_STABLE,
@@ -68,7 +66,6 @@ from .const import (
     MIN_EMBEDDED_HOME_ASSISTANT_VERSION,
     OPT_BIND_HOST,
     OPT_ENABLE_LLM_API,
-    OPT_PIP_SPEC,
     OPT_SERVER_PORT,
     OPT_SERVER_URL,
     SERVER_CONFIG_SUBDIR,
@@ -88,19 +85,27 @@ from .embedded_listen import (
     async_probe_loopback,
     default_host_origin_guard_off,
 )
+from .embedded_read_only import prepare_runtime_config
 from .embedded_worker_teardown import (
     shutdown_server_resources_bounded,
     teardown_worker_loop,
 )
 from .loopback_url import derive_loopback_url
-from .pip_compat import pip_kwargs
+from .purged_modules import release_purged_modules
 from .server_credentials import (
     CredentialNeeded,
     async_release_credentials,
     async_server_access_token,
 )
-from .server_pin import server_dist, server_pins
-from .spec_dist import provides_server, spec_dist_name, version_dist
+from .server_pin import server_dist
+from .spec_dist import (
+    async_paired_server_requirement,
+    effective_pip_spec,
+    pip_spec_override,
+    provides_server,
+    spec_dist_name,
+    version_dist,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -119,11 +124,11 @@ _LOGGER = logging.getLogger(__name__)
 # the port out from under the retry. The module count is process-wide (see
 # _progress_signature), so a wedged worker trips the stall budget on a quiet
 # instance and the absolute cap below at the latest.
-_READY_STALL_TIMEOUT_SECONDS = 90.0
+READY_STALL_TIMEOUT_SECONDS = 90.0
 # Absolute ceiling on one bring-up regardless of apparent progress, matching
 # the HAOS e2e lane's own 600s readiness deadline.
-_READY_TOTAL_CAP_SECONDS = 600.0
-_READY_POLL_INTERVAL_SECONDS = 0.5
+READY_TOTAL_CAP_SECONDS = 600.0
+READY_POLL_INTERVAL_SECONDS = 0.5
 
 # How long to wait for the worker thread to exit on stop before giving up and
 # leaking it rather than blocking HA shutdown.
@@ -150,7 +155,7 @@ _UV_INSTALL_TIMEOUT_SECONDS = 1800
 # tree on slow hardware can legitimately run for minutes — a tighter bound
 # would misreport it as stuck. On expiry the bring-up fails with a clear
 # message and the next reload retries.
-_PENDING_INSTALL_WAIT_SECONDS = 600.0
+PENDING_PACKAGE_JOB_WAIT_SECONDS = 600.0
 
 # The in-process connection API was added with the embedded server in 7.10.0.
 # Older distributions can be left behind by an unsupported Core version's
@@ -198,14 +203,14 @@ def _install_log_filters_if_available() -> None:
     """Attach the shared MCP SDK/fastmcp log-noise filters, if this ha-mcp has them.
 
     Mirrors the ``register_browser_landing`` guard just above ``_serve``'s call
-    site: the installed server version is user-controlled (the HACS component
+    site: the installed server version is user-controlled (the component
     release, a pip-spec override), so an older ha-mcp without ``ha_mcp.log_filters`` must
     keep serving -- the filters are simply absent there, as they are today.
 
     Only a ``ModuleNotFoundError`` for exactly ``ha_mcp.log_filters`` is that
     "older ha-mcp" case and is swallowed silently. Anything else -- a version
     mismatch in a third-party dependency this import touches (fastmcp,
-    pydantic), which ``_purge_ha_mcp_modules`` deliberately does NOT
+    pydantic), which ``purge_ha_mcp_modules`` deliberately does NOT
     reinstall per config entry, so a stale one left over from a previous
     install can break this import -- is logged instead of silently doing
     nothing: log cosmetics must never block startup, but they also must
@@ -261,13 +266,7 @@ class EmbeddedServerManager:
             self._server_url, self._loopback_verify_ssl = derive_loopback_url(hass)
         # An explicit pip-spec override (PR / pre-release testing) wins over the
         # server requirement this component release pins in its manifest.
-        # DEFAULT_PIP_SPEC in the field means "no override" (the options flow
-        # also normalizes it away on save; this guard keeps legacy/direct
-        # entries correct too).
-        raw_pip_spec = str(options.get(OPT_PIP_SPEC) or "").strip()
-        self._pip_spec_override: str = (
-            raw_pip_spec if raw_pip_spec and raw_pip_spec != DEFAULT_PIP_SPEC else ""
-        )
+        self._pip_spec_override: str = pip_spec_override(options)
         # The ha-mcp requirement in this component release's manifest. Home
         # Assistant installs it before setup, like any integration requirement;
         # read in async_start (the loader lookup is async).
@@ -276,7 +275,7 @@ class EmbeddedServerManager:
             options.get(OPT_ENABLE_LLM_API, DEFAULT_ENABLE_LLM_API)
         )
         # Provisional until async_start reads the manifest pin.
-        self._pip_spec: str = self._resolve_pip_spec()
+        self._pip_spec: str = effective_pip_spec(self._pip_spec_override, None)
         self._secret_path: str = str(entry.data.get(DATA_SECRET_PATH, ""))
         self._config_dir: str = hass.config.path(SERVER_CONFIG_SUBDIR)
         # Home Assistant's own configuration directory, captured here on the
@@ -300,7 +299,7 @@ class EmbeddedServerManager:
         self._orphaned_thread: threading.Thread | None = None
         # Version reported by the CURRENT worker thread (stashed by _serve).
         # Compared against the installed distribution after start to detect a
-        # stale-code worker (see _purge_ha_mcp_modules).
+        # stale-code worker (see purge_ha_mcp_modules).
         self._running_version: str | None = None
         # Startup phase marker (plain attribute writes: init markers from the
         # main thread, _note_startup_phase transitions from the worker). Read
@@ -351,26 +350,26 @@ class EmbeddedServerManager:
                 kind="start",
             )
 
-        self._paired_spec = await _async_paired_server_requirement(self._hass)
+        self._paired_spec = await async_paired_server_requirement(self._hass)
         if self._paired_spec is None and not self._pip_spec_override:
             _LOGGER.warning(
                 "This component's manifest pins no ha-mcp server; running "
-                "whichever ha-mcp is installed. Reinstall from HACS or the Marketplace"
+                "whichever ha-mcp is installed. Reinstall from the Marketplace"
             )
-        self._pip_spec = self._resolve_pip_spec()
+        self._pip_spec = effective_pip_spec(self._pip_spec_override, self._paired_spec)
 
         # Read the importer registry BEFORE the package step too: replacing
         # the distribution's files on disk under a live importer corrupts it
         # exactly like the sys.modules purge does (review finding), so a
         # mutating install is deferred while any registered worker is alive.
-        ready_version = await self._async_ensure_package(
+        ready_version = await self.async_ensure_package(
             defer_mutations=_prune_and_check_importing_workers()
         )
-        await self._async_warn_on_dependency_conflicts()
-        access_token = await self._async_access_token()
-        await self._hass.async_add_executor_job(self._prepare_config_dir)
-
+        await self.async_warn_on_dependency_conflicts()
+        access_token = await self.async_access_token()
+        await self._hass.async_add_executor_job(self.prepare_config_dir)
         self._maybe_purge_stale_modules(ready_version)
+        await self._async_run_tracked_package_job(prepare_runtime_config)
 
         self._thread_exc = None
         self._uv_server: Any = None
@@ -406,7 +405,7 @@ class EmbeddedServerManager:
         # code silently.
         if self._running_version:
             installed = await self._hass.async_add_executor_job(
-                _installed_ha_mcp_version, version_dist(self._pip_spec)
+                installed_ha_mcp_version, version_dist(self._pip_spec)
             )
             if installed and installed != self._running_version:
                 _LOGGER.warning(
@@ -469,20 +468,6 @@ class EmbeddedServerManager:
         await async_release_credentials(self._hass, self._entry.data)
 
     # -- package install ---------------------------------------------------
-
-    def _resolve_pip_spec(self) -> str:
-        """Return the effective pip requirement for the server.
-
-        An explicit override wins (any pip requirement string — a version pin,
-        a GitHub tarball URL, a ``file://`` wheel — for PR or pre-release
-        testing). Otherwise the requirement this component release pins in its
-        manifest, so the server that runs is the one HACS delivered with the
-        component. A hand-edited manifest without a pin falls back to the bare
-        ``ha-mcp`` distribution.
-        """
-        if self._pip_spec_override:
-            return self._pip_spec_override
-        return self._paired_spec or DEFAULT_PIP_SPEC
 
     def _target_dist(self) -> str | None:
         """Return the known server distribution the effective spec installs.
@@ -580,33 +565,33 @@ class EmbeddedServerManager:
                 ready_version,
             )
         else:
-            _purge_ha_mcp_modules()
+            purge_ha_mcp_modules()
 
-    async def _async_run_tracked_install_job(
+    async def _async_run_tracked_package_job(
         self, func: Callable[[], object]
     ) -> object:
-        """Run a package-mutating executor job, tracked process-wide.
+        """Run a package-touching executor job, tracked process-wide.
 
         Registration happens BEFORE dispatch and completion is signalled on
-        the executor thread in a finally, so a bring-up cancelled mid-job
-        (install or uninstall) leaves behind a waitable job instead of an
+        the executor thread in a finally, so a cancelled runtime preload,
+        install or uninstall leaves behind a waitable job instead of an
         invisible one.
         """
-        global _PENDING_INSTALL_DONE
+        global _PENDING_PACKAGE_JOB_DONE
         done = threading.Event()
-        with _PENDING_INSTALL_LOCK:
-            _PENDING_INSTALL_DONE = done
+        with _PENDING_PACKAGE_JOB_LOCK:
+            _PENDING_PACKAGE_JOB_DONE = done
 
         def _run() -> object:
-            global _PENDING_INSTALL_DONE
+            global _PENDING_PACKAGE_JOB_DONE
             try:
                 return func()
             finally:
                 done.set()
-                with _PENDING_INSTALL_LOCK:
+                with _PENDING_PACKAGE_JOB_LOCK:
                     # A newer job may already have replaced the slot.
-                    if _PENDING_INSTALL_DONE is done:
-                        _PENDING_INSTALL_DONE = None
+                    if _PENDING_PACKAGE_JOB_DONE is done:
+                        _PENDING_PACKAGE_JOB_DONE = None
 
         try:
             # Shielded: cancelling the awaiter must NOT cancel the executor
@@ -628,13 +613,13 @@ class EmbeddedServerManager:
             # own registration or the next bring-up waits the full budget on
             # a job that does not exist. The identity check makes this a
             # no-op if _run did run and already cleaned up.
-            with _PENDING_INSTALL_LOCK:
-                if _PENDING_INSTALL_DONE is done:
-                    _PENDING_INSTALL_DONE = None
+            with _PENDING_PACKAGE_JOB_LOCK:
+                if _PENDING_PACKAGE_JOB_DONE is done:
+                    _PENDING_PACKAGE_JOB_DONE = None
             raise
 
-    async def _async_wait_for_pending_install(self) -> None:
-        """Wait out an install job orphaned by a cancelled previous bring-up.
+    async def _async_wait_for_pending_package_job(self) -> None:
+        """Wait out a package job orphaned by a cancelled previous bring-up.
 
         Raises :class:`EmbeddedServerError` if it is still running after the
         bounded wait — mutating the package (or importing from it) underneath
@@ -646,28 +631,28 @@ class EmbeddedServerManager:
         loop-side wakeup would need cross-thread plumbing this rare recovery
         path does not justify.
         """
-        with _PENDING_INSTALL_LOCK:
-            pending = _PENDING_INSTALL_DONE
+        with _PENDING_PACKAGE_JOB_LOCK:
+            pending = _PENDING_PACKAGE_JOB_DONE
         if pending is None or pending.is_set():
             return
         _LOGGER.warning(
-            "A previous bring-up's install job is still running on the "
-            "executor (the bring-up was cancelled but pip cannot be); "
+            "A previous bring-up's package job is still running on the "
+            "executor after its bring-up was cancelled; "
             "waiting for it to finish before touching the ha-mcp package."
         )
         finished = await self._hass.async_add_executor_job(
-            pending.wait, _PENDING_INSTALL_WAIT_SECONDS
+            pending.wait, PENDING_PACKAGE_JOB_WAIT_SECONDS
         )
         if not finished:
             raise EmbeddedServerError(
-                f"A previous install job was still running after "
-                f"{_PENDING_INSTALL_WAIT_SECONDS:.0f}s; refusing to modify "
+                f"A previous package job was still running after "
+                f"{PENDING_PACKAGE_JOB_WAIT_SECONDS:.0f}s; refusing to modify "
                 "the ha-mcp package underneath it. Reload the integration "
                 "to retry.",
                 kind="package",
             )
 
-    async def _async_ensure_package(
+    async def async_ensure_package(
         self, *, defer_mutations: bool = False
     ) -> str | None:
         """Use the externally managed package or ensure a managed install."""
@@ -708,7 +693,7 @@ class EmbeddedServerManager:
           version cannot prove (a cleared override that installed the same
           version string, issue #1914 — see _async_remove_replaced_source),
         * the other server distribution is installed beside the target (a
-          component 2.x dev-channel install, a HACS pre-release swapping
+          component 2.x dev-channel install, a pre-release swapping
           ``ha-mcp`` for ``ha-mcp-dev`` or back, or an override on the other
           one). It is removed first, and because both distributions own the
           same ``ha_mcp`` files, that removal deletes the target's files too,
@@ -726,12 +711,12 @@ class EmbeddedServerManager:
         Never imports ``ha_mcp`` in this (main) process — that happens only inside
         the worker thread.
         """
-        await self._async_wait_for_pending_install()
+        await self._async_wait_for_pending_package_job()
 
         stored_spec = self._entry.data.get(DATA_LAST_PIP_SPEC)
         target_dist = self._target_dist()
         installed_version = await self._hass.async_add_executor_job(
-            _installed_ha_mcp_version, version_dist(self._pip_spec)
+            installed_ha_mcp_version, version_dist(self._pip_spec)
         )
         target_version = (
             await self._hass.async_add_executor_job(
@@ -801,7 +786,7 @@ class EmbeddedServerManager:
                     )
 
         version: str | None = await self._hass.async_add_executor_job(
-            _installed_ha_mcp_version, version_dist(self._pip_spec)
+            installed_ha_mcp_version, version_dist(self._pip_spec)
         )
         if version is None:
             raise EmbeddedServerError(
@@ -836,7 +821,7 @@ class EmbeddedServerManager:
         marker writers used by manual and automatic installs.
         """
         importable_version: str | None = await self._hass.async_add_executor_job(
-            _installed_ha_mcp_version
+            installed_ha_mcp_version
         )
         stable_version: str | None = await self._hass.async_add_executor_job(
             _installed_dist_version, DIST_NAME_STABLE
@@ -931,7 +916,7 @@ class EmbeddedServerManager:
     async def _async_defer_package_mutations(
         self, installed_version: str | None
     ) -> None:
-        """Handle the defer-mutations branch of :meth:`_async_ensure_package`.
+        """Handle the defer-mutations branch of :meth:`async_ensure_package`.
 
         A previous bring-up's worker is still importing, so the package files
         must not be replaced under it. With an importable build on disk
@@ -1097,7 +1082,7 @@ class EmbeddedServerManager:
         cache.
 
         Mirrors how ``homeassistant.requirements`` builds its pip invocation
-        (HA's own constraints file + ``config/deps`` target where applicable) so
+        (HA's own constraints file) so
         the resolver honors Home Assistant's constraints, with one deliberate
         difference from ``install_package(upgrade=True)``: that maps to uv's
         EAGER ``--upgrade``, which re-resolves the whole dependency graph to
@@ -1112,16 +1097,15 @@ class EmbeddedServerManager:
         already matches: removing the other server distribution deletes the
         ``ha_mcp`` files both of them own.
         """
-        kwargs = pip_kwargs(self._hass.config.config_dir)
+        kwargs = pip_kwargs()
         timeout = max(int(kwargs.get("timeout") or 0), _PIP_INSTALL_TIMEOUT_SECONDS)
-        installed = await self._async_run_tracked_install_job(
+        installed = await self._async_run_tracked_package_job(
             partial(
                 _force_install_package,
                 self._pip_spec,
                 target_dist=self._target_dist(),
                 reinstall=reinstall,
                 constraints=kwargs.get("constraints"),
-                target=kwargs.get("target"),
                 timeout=timeout,
             )
         )
@@ -1137,7 +1121,7 @@ class EmbeddedServerManager:
             )
 
     async def _async_remove_distribution(self, dist_name: str) -> bool:
-        """Remove a distribution from the same target used for installation.
+        """Remove a distribution from Home Assistant's interpreter environment.
 
         Tracked like the install: an uninstall mutates the same package files.
         Returns whether the uninstall subprocess reported success; callers
@@ -1145,15 +1129,9 @@ class EmbeddedServerManager:
         cleanup) or fatal (the replaced-source removal, whose failure would
         silently void the reinstall — see ``_async_remove_replaced_source``).
         """
-        target = pip_kwargs(self._hass.config.config_dir).get("target")
-        if target is None:
-            result = await self._async_run_tracked_install_job(
-                partial(_uninstall_distribution, dist_name)
-            )
-        else:
-            result = await self._async_run_tracked_install_job(
-                partial(_uninstall_distribution, dist_name, target=target)
-            )
+        result = await self._async_run_tracked_package_job(
+            partial(_uninstall_distribution, dist_name)
+        )
         return bool(result)
 
     def _store_installed_spec(self) -> None:
@@ -1164,7 +1142,7 @@ class EmbeddedServerManager:
 
     # -- server token ------------------------------------------------------
 
-    async def _async_access_token(self) -> str:
+    async def async_access_token(self) -> str:
         """Return the access token the server runs with (#2427).
 
         Raises ``EmbeddedServerError(kind="token")`` when there is no usable
@@ -1175,13 +1153,13 @@ class EmbeddedServerManager:
         except CredentialNeeded as err:
             raise EmbeddedServerError(err.reason, kind="token") from err
 
-    def _prepare_config_dir(self) -> None:
+    def prepare_config_dir(self) -> None:
         """Create the server's persistent data directory (blocking)."""
         os.makedirs(self._config_dir, exist_ok=True)
 
     # -- dependency diagnostics --------------------------------------------
 
-    async def _async_warn_on_dependency_conflicts(self) -> None:
+    async def async_warn_on_dependency_conflicts(self) -> None:
         """Log the dependency diagnosis when the installed graph is already broken.
 
         Runs between the install step and the worker's first ``ha_mcp`` import,
@@ -1551,7 +1529,7 @@ class EmbeddedServerManager:
         # with the friendly landing page (405 + setup guidance) instead of a
         # bare "Method Not Allowed" — both on the direct URL and through the
         # ingress webhook. Guard only the import: the installed server version
-        # is user-controlled (the HACS component release, a pip-spec override), so an older
+        # is user-controlled (the component release, a pip-spec override), so an older
         # ha-mcp without this module must keep serving; the landing is simply
         # absent there, as it is today.
         try:
@@ -1682,8 +1660,8 @@ class EmbeddedServerManager:
         """Poll a loopback TCP connect until the server accepts, or fail.
 
         Patience is progress-based: the wait only gives up when there is no
-        observable progress for ``_READY_STALL_TIMEOUT_SECONDS`` (or the
-        absolute ``_READY_TOTAL_CAP_SECONDS`` ceiling is hit). A slow cold
+        observable progress for ``READY_STALL_TIMEOUT_SECONDS`` (or the
+        absolute ``READY_TOTAL_CAP_SECONDS`` ceiling is hit). A slow cold
         import keeps the wait alive; a wedged worker is caught by the stall
         budget on a quiet instance, by the cap at the latest (the progress
         signal is process-wide). On failure stops the thread and raises
@@ -1712,22 +1690,22 @@ class EmbeddedServerManager:
             if signature != last_signature:
                 last_signature = signature
                 last_progress = now
-            if now - start >= _READY_TOTAL_CAP_SECONDS:
+            if now - start >= READY_TOTAL_CAP_SECONDS:
                 failure = (
                     f"HA-MCP in-process server did not become reachable on "
-                    f"port {self._port} within {_READY_TOTAL_CAP_SECONDS:.0f}s "
+                    f"port {self._port} within {READY_TOTAL_CAP_SECONDS:.0f}s "
                     f"(last startup phase: {self._startup_phase})."
                 )
                 break
-            if now - last_progress >= _READY_STALL_TIMEOUT_SECONDS:
+            if now - last_progress >= READY_STALL_TIMEOUT_SECONDS:
                 failure = (
                     f"HA-MCP in-process server did not become reachable on "
                     f"port {self._port}: no startup progress observed for "
-                    f"{_READY_STALL_TIMEOUT_SECONDS:.0f}s (last phase: "
+                    f"{READY_STALL_TIMEOUT_SECONDS:.0f}s (last phase: "
                     f"{self._startup_phase}; {now - start:.0f}s since start)."
                 )
                 break
-            await asyncio.sleep(_READY_POLL_INTERVAL_SECONDS)
+            await asyncio.sleep(READY_POLL_INTERVAL_SECONDS)
 
         # Gave up — tear the thread down so we never leave a half-started
         # server behind an unregistered webhook.
@@ -1745,7 +1723,7 @@ class EmbeddedServerManager:
 
     async def _async_probe_port(self) -> bool:
         """Return True if a loopback TCP connection to the server port succeeds."""
-        return await async_probe_loopback(self._port, _READY_POLL_INTERVAL_SECONDS)
+        return await async_probe_loopback(self._port, READY_POLL_INTERVAL_SECONDS)
 
 
 # Worker threads that may still be executing their ha_mcp imports. Purging
@@ -1777,29 +1755,28 @@ def _prune_and_check_importing_workers() -> bool:
         return bool(_IMPORTING_WORKERS)
 
 
-# Completion event of the package-mutating install/uninstall job currently on
-# the executor, if any. asyncio cancellation of a bring-up detaches the
+# Completion event of the package-mutating or importing job currently on the
+# executor, if any. asyncio cancellation of a bring-up detaches the
 # awaiter, but the executor job keeps running to completion — untracked, an
-# orphaned pip could swap the distribution's files under the NEXT bring-up's
-# install or its worker's cold import (found in review of PR #1911, the
+# orphaned job could race the distribution files under the NEXT bring-up's
+# install, purge or cold import (found in review of PR #1911 and #3102, the
 # #1904 fixes; pre-existing). The dispatching coroutine registers the event BEFORE handing
 # the job to the executor, and the executor fn sets it in a finally that
 # survives cancellation; the next bring-up waits on it before mutating
 # anything. Process-global for the same reason as _IMPORTING_WORKERS: a
 # manager is recreated on every bring-up.
 #
-# Single slot BY DESIGN: at most one tracked job can exist at a time — the
-# server entry is single-instance, an entry reload cancels-and-awaits the
-# previous bring-up before setting up, and every dispatch site sits behind
-# _async_wait_for_pending_install. A second concurrent dispatcher would
-# overwrite the slot and silently lose the older live job — keep any new
-# package-mutating call site behind the wait gate. The slot tracking wraps
-# the DIRECT-pip sites (force install, uninstalls); the fast path goes
-# through HA's requirements manager, which is behind the gate but untracked —
-# it only dispatches pip when the package is missing outright, which cannot
-# co-occur with a live orphaned job worth waiting on.
-_PENDING_INSTALL_LOCK = threading.Lock()
-_PENDING_INSTALL_DONE: threading.Event | None = None
+# Single slot BY DESIGN: at most one tracked job can exist at a time. Managed
+# package dispatches sit behind _async_wait_for_pending_package_job; the
+# externally managed skip_pip validation path is read-only and does not wait
+# on that gate. The server entry is single-instance, and an entry reload
+# cancels-and-awaits the previous bring-up before setting up. A second
+# concurrent dispatcher would overwrite the slot and silently lose the older
+# live job, so keep new mutating call sites behind the wait gate. The slot
+# tracks runtime preloads and direct-pip sites; the requirements fast path is
+# gated but untracked and only dispatches pip when the package is missing.
+_PENDING_PACKAGE_JOB_LOCK = threading.Lock()
+_PENDING_PACKAGE_JOB_DONE: threading.Event | None = None
 
 
 # Version of the ha_mcp generation currently cached in sys.modules — set by
@@ -1868,24 +1845,23 @@ def _safe_invalidate_caches() -> None:
         )
 
 
-def _purge_ha_mcp_modules() -> None:
+def purge_ha_mcp_modules() -> None:
     """Drop every cached ``ha_mcp`` module so the next import loads fresh code.
 
     The in-process server runs as a thread of the HA core Python process, and
     Python resolves imports from the process-wide ``sys.modules`` cache — so
     after a pip install the next worker would silently reuse the OLD code
     unless the cache is purged first. Safe here because ``ha_mcp`` is pure
-    Python and is only ever imported inside worker threads, and the caller's
-    gate guarantees no registered worker is mid-import when this runs (a
-    worker past its imports keeps its already-bound modules regardless);
-    third-party dependencies are deliberately NOT purged (they are shared
-    with the rest of Home Assistant), so a dependency-version change still
-    needs an HA core restart.
+    Python: the full package is imported by worker threads, while the
+    dependency-light ``runtime_config`` module is loaded on an executor
+    thread. Callers must account for both kinds of importer before purging (a
+    worker past its imports keeps its already-bound modules regardless).
+    Third-party dependencies are NOT purged (Home Assistant shares them), so a
+    dependency-version change still needs an HA core restart.
     """
     global _CACHED_IMPORT_VERSION
     _CACHED_IMPORT_VERSION = None
-    # Snapshot the keys: sys.modules can be mutated by concurrent imports on
-    # other threads mid-iteration (HA core is heavily threaded).
+    # Snapshot the keys: imports on other threads can mutate sys.modules.
     purged = [
         name
         for name in list(sys.modules)
@@ -1895,11 +1871,12 @@ def _purge_ha_mcp_modules() -> None:
         return
     for name in purged:
         sys.modules.pop(name, None)
+    release_purged_modules()
     _safe_invalidate_caches()
     _LOGGER.debug("Purged %d cached ha_mcp module(s) before worker start", len(purged))
 
 
-def _installed_ha_mcp_version(preferred_dist: str | None = None) -> str | None:
+def installed_ha_mcp_version(preferred_dist: str | None = None) -> str | None:
     """Return the installed server version, or None (blocking).
 
     Invalidates the import caches first so a just-completed pip install is seen.
@@ -1942,7 +1919,7 @@ def _installed_dist_version(dist_name: str) -> str | None:
     """Return the installed version of a SPECIFIC distribution, or None (blocking).
 
     Invalidates the import caches first so a just-completed (un)install is seen.
-    Unlike :func:`_installed_ha_mcp_version` (which falls back from the
+    Unlike :func:`installed_ha_mcp_version` (which falls back from the
     preferred distribution to either server distribution) this reads only the
     given distribution name, so
     the target's version is never read from the other distribution's metadata.
@@ -1973,14 +1950,13 @@ def _running_ha_mcp_version(preferred_dist: str) -> str | None:
     return imported_version
 
 
-def _uninstall_distribution(dist_name: str, *, target: str | None = None) -> bool:
+def _uninstall_distribution(dist_name: str) -> bool:
     """Uninstall a distribution by name (blocking), best-effort.
 
     Mirrors ``homeassistant.util.package.install_package``'s invocation style —
-    ``<python> -m uv pip ...`` with no shell. An explicit dependency target is
-    used when Home Assistant installs into ``config/deps``; otherwise ``--python``
-    selects Home Assistant's interpreter environment. A failure is logged but
-    not raised; the caller treats the cleanup as best-effort.
+    ``<python> -m uv pip ...`` with no shell; ``--python`` selects Home
+    Assistant's interpreter environment. A failure is logged but not raised;
+    the caller treats the cleanup as best-effort.
     """
     args = [
         sys.executable,
@@ -1988,12 +1964,10 @@ def _uninstall_distribution(dist_name: str, *, target: str | None = None) -> boo
         "uv",
         "pip",
         "uninstall",
+        "--python",
+        sys.executable,
+        dist_name,
     ]
-    if target is not None:
-        args += ["--target", os.path.abspath(target)]
-    else:
-        args += ["--python", sys.executable]
-    args.append(dist_name)
     try:
         result = subprocess.run(
             args,
@@ -2022,13 +1996,12 @@ def _force_install_package(
     target_dist: str | None,
     reinstall: bool = False,
     constraints: str | None,
-    target: str | None,
     timeout: int | None,
 ) -> bool:
     """Install ``spec``, touching ONLY our own distribution (blocking).
 
     Mirrors ``homeassistant.util.package.install_package``'s uv invocation
-    (index strategy, constraints, target, the uv --user workaround, and the
+    (index strategy, constraints, the uv --user workaround, and the
     HTTP_TIMEOUT env) but never its eager ``--upgrade``, which re-resolves
     EVERY dependency to the newest allowed version and replaces packages the
     Home Assistant image already ships (#2135/#2146). The replacement flag
@@ -2044,7 +2017,6 @@ def _force_install_package(
         target_dist=target_dist,
         reinstall=reinstall,
         constraints=constraints,
-        target=target,
         env=env,
     )
     _LOGGER.info("Installing the in-process server package: %s", spec)
@@ -2169,7 +2141,7 @@ def _pin_moves_off_installed(spec: str, installed_version: str) -> bool:
         # answers False for an unparseable version rather than raising, and
         # False here would invert to "moved" — the unsafe direction.
         Version(installed_version)
-    except (InvalidRequirement, InvalidVersion):
+    except InvalidRequirement, InvalidVersion:
         return False
     if requirement.marker is not None and not requirement.marker.evaluate():
         # The requirement does not apply to this interpreter, so the
@@ -2214,7 +2186,6 @@ def _uv_install_args(
     target_dist: str | None,
     reinstall: bool = False,
     constraints: str | None,
-    target: str | None,
     env: dict[str, str],
 ) -> list[str]:
     """Build the ``uv pip install`` argv (mirrors install_package's shape)."""
@@ -2234,9 +2205,7 @@ def _uv_install_args(
     args += _scoped_install_flags(spec, target_dist, reinstall=reinstall)
     if constraints is not None:
         args += ["--constraint", constraints]
-    if target:
-        args += ["--target", os.path.abspath(target)]
-    elif (
+    if (
         not is_virtual_env()
         # install_package's _UV_ENV_PYTHON_VARS, mirrored: an explicit uv
         # python selection means uv already installs to the right place.
@@ -2326,23 +2295,11 @@ def _spec_satisfied_by(spec: str, installed_version: str) -> bool:
     try:
         requirement = Requirement(spec)
         Version(installed_version)
-    except (InvalidRequirement, InvalidVersion):
+    except InvalidRequirement, InvalidVersion:
         return False
     if requirement.url:
         return False
     return requirement.specifier.contains(installed_version, prereleases=True)
-
-
-async def _async_paired_server_requirement(hass: HomeAssistant) -> str | None:
-    """Return the server requirement this component release pins, or None.
-
-    Every component release HACS delivers pins the ``ha-mcp`` (pre-release:
-    ``ha-mcp-dev``) build it was released with in ``manifest.json``'s ``requirements``, which Home
-    Assistant installs before setting the integration up. A copy taken from
-    master pins the last release; only a hand-edited manifest carries none.
-    """
-    integration = await async_get_integration(hass, DOMAIN)
-    return next(iter(server_pins(integration.requirements)), None)
 
 
 def _exact_pinned_version(spec: str) -> str | None:

@@ -9,6 +9,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from ..verified_irradiance_history import capture_hourly_pair
 from ..irradiance_evidence_quality import evidence_quality
+from ..measurement_evidence import energy_value, finite_number
 
 STORAGE_VERSION = 1
 STORAGE_KEY = "aion_ems_zeus.weather_history"
@@ -39,11 +40,7 @@ class WeatherHistoryEngine:
 
     @staticmethod
     def _num(value: Any) -> float | None:
-        try:
-            value = float(value)
-            return value if value == value else None
-        except (TypeError, ValueError):
-            return None
+        return finite_number(value)
 
     @staticmethod
     def _average(record: dict[str, Any], key: str) -> float | None:
@@ -128,41 +125,12 @@ class WeatherHistoryEngine:
                 rows = [row for row in list((raw_stats or {}).get(statistic_id) or []) if isinstance(row, dict)]
                 rows.sort(key=lambda row: str(row.get("start") or ""))
                 previous_sum: float | None = None
+                previous_date = None
+                seen_dates = set()
+                duplicate_dates = set()
                 for row in rows:
-                    # Recorder's ``sum`` is monotonic across source resets and is
-                    # therefore the most reliable way to obtain a calendar-day
-                    # amount from daily-reset energy meters.  The difference
-                    # between adjacent daily sum snapshots equals that day's
-                    # measured energy, matching the Energy dashboard semantics.
-                    sum_value = self._num(row.get("sum"))
-                    sum_delta = None
-                    if sum_value is not None and previous_sum is not None:
-                        candidate = sum_value - previous_sum
-                        if candidate >= -0.001:
-                            sum_delta = max(candidate, 0.0)
-                    if sum_value is not None:
-                        previous_sum = sum_value
-
-                    if daily_meter:
-                        delta = sum_delta
-                        method = "ha_recorder_sum_delta"
-                        if delta is None:
-                            delta = self._num(row.get("max"))
-                            method = "ha_recorder_daily_max"
-                        if delta is None:
-                            delta = self._num(row.get("state"))
-                            method = "ha_recorder_daily_state"
-                        if delta is None:
-                            delta = self._num(row.get("change"))
-                            method = "ha_recorder_daily_change_fallback"
-                    else:
-                        delta = self._num(row.get("change"))
-                        method = "ha_recorder_daily_change"
-                        if delta is None:
-                            delta = sum_delta
-                            method = "ha_recorder_sum_delta"
                     start_value = row.get("start")
-                    if delta is None or start_value is None or delta < -0.001:
+                    if start_value is None:
                         continue
                     if isinstance(start_value, datetime):
                         stamp = start_value
@@ -174,11 +142,13 @@ class WeatherHistoryEngine:
                     else:
                         try:
                             # WebSocket-style responses use milliseconds.
-                            numeric = float(start_value)
+                            numeric = finite_number(start_value)
+                            if numeric is None:
+                                continue
                             if numeric > 10_000_000_000:
                                 numeric /= 1000.0
                             stamp = datetime.fromtimestamp(numeric, tz=timezone.utc)
-                        except (TypeError, ValueError, OSError):
+                        except (TypeError, ValueError, OverflowError, OSError):
                             continue
                     if stamp.tzinfo is None:
                         stamp = stamp.replace(tzinfo=timezone.utc)
@@ -186,9 +156,52 @@ class WeatherHistoryEngine:
                     if local_date >= local_today:
                         continue
                     day_key = local_date.isoformat()
+                    if local_date in seen_dates:
+                        duplicate_dates.add(local_date)
+                        for key in (energy_key, f"{energy_key}_source", f"{energy_key}_method"):
+                            days.get(day_key, {}).pop(key, None)
+                        previous_sum = None
+                        continue
+                    seen_dates.add(local_date)
+                    adjacent = previous_date == local_date - timedelta(days=1)
+                    previous_date = local_date
+                    # Recorder's ``sum`` is monotonic across source resets and is
+                    # therefore the most reliable way to obtain a calendar-day
+                    # amount from daily-reset energy meters.  The difference
+                    # between adjacent daily sum snapshots equals that day's
+                    # measured energy, matching the Energy dashboard semantics.
+                    sum_value = energy_value(row.get("sum"))
+                    sum_delta = None
+                    if adjacent and sum_value is not None and previous_sum is not None:
+                        candidate = sum_value - previous_sum
+                        if candidate >= 0:
+                            sum_delta = candidate
+                    previous_sum = sum_value
+
+                    if daily_meter:
+                        delta = sum_delta
+                        method = "ha_recorder_sum_delta"
+                        if delta is None:
+                            delta = self._num(row.get("max"))
+                            method = "ha_recorder_daily_max"
+                        if delta is None:
+                            delta = self._num(row.get("state"))
+                            method = "ha_recorder_daily_state"
+                        if delta is None:
+                            delta = energy_value(row.get("change")) if adjacent else None
+                            method = "ha_recorder_daily_change_fallback"
+                    else:
+                        delta = energy_value(row.get("change")) if adjacent else None
+                        method = "ha_recorder_daily_change"
+                        if delta is None:
+                            delta = sum_delta
+                            method = "ha_recorder_sum_delta"
+                    if delta is None or delta < 0 or local_date in duplicate_dates:
+                        continue
                     days.setdefault(day_key, {"date": day_key})[energy_key] = round(max(delta, 0.0), 4)
                     days[day_key][f"{energy_key}_source"] = statistic_id
                     days[day_key][f"{energy_key}_method"] = method
+            days = {day: row for day, row in days.items() if len(row) > 1}
             self._statistics_energy_days = days
             self._statistics_status = {
                 "status": "Ready" if days else "No completed statistic rows",
@@ -290,7 +303,7 @@ class WeatherHistoryEngine:
         joined = raw.get("energy_source") in ("ha_recorder_statistics", "current_mapped_state")
         actual_solar = self._num(raw.get("solar_energy_kwh")) if joined else None
         error = None
-        if forecast_solar is not None and forecast_solar > 0 and actual_solar is not None and actual_solar > 0:
+        if forecast_solar is not None and forecast_solar > 0 and actual_solar is not None:
             # Use a bounded symmetric percentage difference.  The previous
             # actual-only denominator could exceed 100% and collapse every
             # accuracy card to 0.0% even for valid positive forecast/actual
@@ -356,6 +369,74 @@ class WeatherHistoryEngine:
     def _correlation(days: list[dict[str, Any]], x_key: str, y_key: str) -> float | None:
         return WeatherHistoryEngine._correlation_evidence(days, x_key, y_key).get("value")
 
+    def _extra_weather_sources(self):
+        sources = self.core.registry.data.get("sources") or {}
+        result = []
+        secondary = sources.get("weather_secondary") or {}
+        entity = secondary.get("entity_id") if secondary.get("enabled") else None
+        if entity:
+            state = self.hass.states.get(entity)
+            attrs = state.attributes if state else {}
+            valid = state is not None and state.state not in ("unknown", "unavailable")
+            fields = {key: {"value": self._num(attrs.get(key)) if valid else None,
+                            "unit": attrs.get(key + "_unit") or unit}
+                      for key, unit in (("temperature", ""), ("humidity", "%"),
+                                        ("cloud_coverage", "%"), ("wind_speed", ""),
+                                        ("pressure", ""))}
+            result.append({"role": "secondary", "identity": entity,
+                           "name": attrs.get("friendly_name") or entity, "fields": fields})
+        station = sources.get("local_weather_station") or {}
+        mappings = {k: v for k, v in (station.get("entities") or {}).items() if v} if station.get("enabled") else {}
+        if mappings:
+            fields = {}
+            for key, entity in mappings.items():
+                state = self.hass.states.get(entity)
+                fields[key] = {"value": self._num(state.state) if state else None,
+                               "unit": state.attributes.get("unit_of_measurement", "") if state else ""}
+            result.append({"role": "local", "identity": repr(sorted(mappings.items())),
+                           "name": station.get("name") or "Local Weather Station", "fields": fields})
+        return result
+
+    def _capture_extra_weather(self, day):
+        store = self.data.setdefault("extra_weather_days", {})
+        for source in self._extra_weather_sources():
+            record = store.setdefault(day, {}).setdefault(source["role"], {})
+            if record.get("identity") != source["identity"]:
+                record.clear()
+                record["identity"] = source["identity"]
+            for key, field in source["fields"].items():
+                value = field["value"]
+                if value is None or not __import__("math").isfinite(value):
+                    continue
+                row = record.setdefault(key, {})
+                if row.get("unit") != field["unit"]:
+                    row.clear()
+                row["unit"] = field["unit"]
+                row["sum"] = row.get("sum", 0) + value
+                row["count"] = row.get("count", 0) + 1
+        for old in sorted(store)[:-RETENTION_DAYS]:
+            store.pop(old, None)
+
+    def _extra_weather_summary(self):
+        today = self._local_day()
+        from datetime import date, timedelta
+        store = self.data.get("extra_weather_days", {})
+        result = self._extra_weather_sources()
+        for source in result:
+            source["periods"] = {}
+            for period, length in (("today", 1), ("seven_days", 7), ("month", 31), ("year", 365)):
+                start = (date.fromisoformat(today) - timedelta(days=length-1)).isoformat()
+                records = [rows.get(source["role"], {}) for day, rows in store.items() if start <= day <= today]
+                records = [r for r in records if r.get("identity") == source["identity"]]
+                fields = {}
+                for key, field in source["fields"].items():
+                    rows = [r[key] for r in records if key in r and r[key].get("unit") == field["unit"] and r[key].get("count")]
+                    fields[key] = {"value": sum(r["sum"]/r["count"] for r in rows)/len(rows) if rows else None,
+                                   "unit": field["unit"], "days": len(rows)}
+                source["periods"][period] = fields
+            source.pop("identity", None)
+        return result
+
     async def async_capture_today(self) -> None:
         await self.async_refresh_authoritative_energy()
         if hasattr(self.core.weather, "async_refresh_forecast"):
@@ -391,7 +472,9 @@ class WeatherHistoryEngine:
                 "status": "skipped",
                 "reason": "local_irradiance_or_pv_mapping_unavailable",
             }
+        self._capture_extra_weather(day)
         if not weather.get("available"):
+            await self.store.async_save(self.data)
             self.refresh(); return
         days_store = self.data.setdefault("days", {})
         # Finalize every older local-calendar record before opening/updating the
@@ -717,6 +800,7 @@ class WeatherHistoryEngine:
         latest = days[-1] if days else None
         calendar = self._calendar_intelligence(completed_days)
         self.last = {
+            "extra_weather_sources": self._extra_weather_summary(),
             "status": "Ready" if days else "Collecting",
             "day_count": len(days), "completed_day_count": len(completed_days), "retention_days": RETENTION_DAYS,
             "recent_days": days[-31:], "best_solar_day": best, "worst_solar_day": worst,
@@ -782,18 +866,42 @@ class WeatherHistoryEngine:
             evidence = await read_recorder_hourly_pairs(
                 self.hass, pv, rad, start, end, include_diagnostics=True)
         except Exception as exc:
+            from ..recorder_audit_bounded import AuditLimit
+            if isinstance(exc, AuditLimit):
+                return {"status": "recorder_resource_limit", "error_type": "AuditLimit",
+                        "diagnostic_note": str(exc), "used_by_forecast": False,
+                        "pairs": []}
             return {"status": "recorder_unavailable", "error_type": type(exc).__name__,
+                    "diagnostic_note": type(exc).__name__,
                     "used_by_forecast": False, "pairs": []}
-        pairs = evidence["pairs"]
+        # Recorder may return an explicit non-ready result (for example,
+        # invalid_current_units) without the usual diagnostic keys. Preserve
+        # that result instead of raising KeyError and hiding its cause.
+        if evidence.get("status") not in (None, "ready"):
+            return {"status": evidence["status"], "pv_entity": pv,
+                    "irradiance_entity": rad, "pair_count": 0, "pairs": [],
+                    "used_by_forecast": False,
+                    "verified_current_units": evidence.get("verified_current_units"),
+                    "diagnostic_note": evidence.get("note"),
+                    "unit_verification": evidence.get("unit_verification"),
+                    "recorder_explicit_units": evidence.get("recorder_explicit_units"),
+                    "raw_state_counts": evidence.get("raw_state_counts")}
+        pairs = evidence.get("pairs") or []
         return {"status": "ready", "pv_entity": pv, "irradiance_entity": rad,
                 "pair_count": len(pairs), "pairs": pairs, "used_by_forecast": False,
-                "raw_state_counts": evidence["raw_state_counts"],
+                "raw_state_counts": evidence.get("raw_state_counts"),
                 "daily_audit": evidence.get("daily_audit", []),
                 "first_last_raw_utc": evidence.get("first_last_raw_utc"),
-                "recorded_units": evidence["recorded_units"],
-                "hourly_validation": evidence["hourly_validation"],
-                "rejected_hours": evidence["rejected_hours"],
-                "diagnostic_note": evidence["note"]}
+                "recorded_units": evidence.get("recorded_units"),
+                "verified_current_units": evidence.get("verified_current_units"),
+                "effective_units": evidence.get("effective_units"),
+                "unit_verification": evidence.get("unit_verification"),
+                "hourly_validation": evidence.get("hourly_validation"),
+                "rejected_hours": evidence.get("rejected_hours"),
+                "diagnostic_note": evidence.get("note"),
+                    "unit_verification": evidence.get("unit_verification"),
+                    "recorder_explicit_units": evidence.get("recorder_explicit_units"),
+                    "raw_state_counts": evidence.get("raw_state_counts")}
 
     def summary(self) -> dict[str, Any]: return self.last
     def recorder_summary(self) -> dict[str, Any]:
