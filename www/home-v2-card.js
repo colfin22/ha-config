@@ -183,8 +183,9 @@ class HomeV2Card extends HTMLElement {
     const d = open.filter(n => D.includes(n)), dw = open.filter(n => DW.includes(n)), uw = open.filter(n => UW.includes(n)), pl = (n, w) => n + " " + w + (n > 1 ? "s" : "");
     const grp = (a, all, w) => a.length === all.length ? (all.length === 2 ? "both " : "all the ") + w + "s" : pl(a.length, w);
     let t;
-    if (open.length === 1) t = `The ${open[0]} is open.`;
-    else if (open.length === 2) t = `The ${open[0]} and ${open[1]} are open.`;
+    const ths = n => /^\w+'s /.test(n) ? n : "The " + n;
+    if (open.length === 1) t = `${ths(open[0])} is open.`;
+    else if (open.length === 2) t = `${ths(open[0])} and ${open[1]} are open.`;
     else if (!d.length && (!dw.length || !uw.length)) { const g = uw.length ? grp(uw, UW, "upstairs window") : grp(dw, DW, "downstairs window"); t = g[0].toUpperCase() + g.slice(1) + " are open."; }
     else if (!dw.length && !uw.length) { const g = grp(d, D, "door"); t = g[0].toUpperCase() + g.slice(1) + " are open."; }
     else if (d.length === 1 && (!dw.length || !uw.length)) t = `The ${d[0]} and ${uw.length ? grp(uw, UW, "upstairs window") : grp(dw, DW, "downstairs window")} are open.`;
