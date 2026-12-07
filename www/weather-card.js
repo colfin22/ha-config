@@ -5,7 +5,7 @@ globalThis.OAKS_LT_SHIM = "\n/* oaks light shim */text[fill=\"#35c9e6\" i],tspan
  * pick another layer until the tab is opened again. Nothing on this card changes anything in the house:
  * taps only open more-info.
  */
-const WC_VERSION = "12";  // v9 his 04-12: tab: history; v10: + Knock Airport (Met Éireann station) data; v11: phone month squares (11a: popup hides on year switch; 11b: no Knock leftovers); v12 his 04-12: page redesign for many years (month in every year, year against year, every year, scroll-back timeline; own log only, no sun hours)
+const WC_VERSION = "14";  // v14 his 07-12: Storm Mode row is display-only (automation sets it); v9 his 04-12: tab: history; v10: + Knock Airport (Met Éireann station) data; v11: phone month squares (11a: popup hides on year switch; 11b: no Knock leftovers); v12 his 04-12: page redesign for many years (month in every year, year against year, every year, scroll-back timeline; own log only, no sun hours)
 //   // v7 his 02-12: each Weather tab = ONE card like the other pages (banner inside, boxes → sections with dividers)
 const WCD = {
   metOutlook: "https://www.met.ie/Open_Data/json/National.json", // Met Éireann written forecast (CORS open)
@@ -115,6 +115,7 @@ h3 .r{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:400}
 .sunrow{display:flex;justify-content:space-between;font-size:13px;color:var(--k-sec);margin-top:4px}.sunrow b{color:var(--k-ink);font-weight:500;font-size:15px;display:block}
 .house{display:flex;flex-direction:column;gap:8px;margin-top:12px}
 .hl{display:flex;align-items:center;gap:10px;background:var(--k-deep);border:1px solid var(--k-bd);border-radius:10px;padding:8px 10px;font-size:13px;cursor:pointer}
+.hl.ro{cursor:default}
 .hl .e{font-size:18px;width:24px;text-align:center}.hl .x{margin-left:auto;color:var(--k-sec);font-size:12px}
 .empty{color:var(--k-sec);font-size:13px;padding:20px 0;text-align:center}
 .metov{font-size:15px;font-weight:500;line-height:1.45;margin-bottom:12px}
@@ -583,9 +584,9 @@ ${(() => { const B = {
       R.getElementById("sun").innerHTML = ss + `</svg><div class="sunrow"><div>${up ? "Sunrise tomorrow" : "Sunrise"}<b>${wHM(sa.next_rising)}</b></div><div style="text-align:center">Dawn<b>${wHM(sa.next_dawn)}</b></div><div style="text-align:right">Sunset<b>${wHM(sa.next_setting)}</b></div></div>`;
     }
     const st = this._s(c.storm), so = this._s(c.solar_tomorrow);
-    R.getElementById("house").innerHTML = (st ? `<div class="hl" data-e="${c.storm}"><span class="e">⛈️</span>Storm Mode<span class="x">${st.state === "on" ? "on" : "off"}</span></div>` : "") +
+    R.getElementById("house").innerHTML = (st ? `<div class="hl ro"><span class="e">⛈️</span>Storm Mode<span class="x">${st.state === "on" ? "on" : "off"}</span></div>` : "") +
       (so ? `<div class="hl" data-e="${c.solar_tomorrow}"><span class="e">☀️</span>Solar tomorrow<span class="x">${isNaN(+so.state) ? "–" : (+so.state).toFixed(1) + " kWh expected"}</span></div>` : "");
-    R.querySelectorAll(".hl").forEach((x) => { x.onclick = () => this._more(x.dataset.e); });
+    R.querySelectorAll(".hl[data-e]").forEach((x) => { x.onclick = () => this._more(x.dataset.e); });
   }
 }
 customElements.define("weather-card", WeatherCard);
