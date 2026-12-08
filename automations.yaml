@@ -3320,8 +3320,8 @@
 - id: '1795103829990'
   alias: School Calendar - Change Notify
   description: Receives messages from the school-calendar sync on LXC 119 (daily scrape
-    of the School Community College website calendar into the Nextcloud calendar 'School
-    Community College'). kind=changes -> Colm, Olivia and Cian via home_notify (quiet
+    of the school website calendar into the school's Nextcloud
+    calendar). kind=changes -> Colm, Olivia and Cian via home_notify (quiet
     hours apply). kind=error/info, or test=true -> Colm only. Webhook is local-only
     POST.
   triggers:
