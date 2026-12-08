@@ -121,3 +121,8 @@ www/live-house-card.js
 
 # 2D floor plan image behind the CCTV map - kept out of the public repo (25-11-2026)
 www/cctv_map_plan.png
+
+# kept out of the public repo (08-12-2026)
+/www/guide-*.png
+/solarcost/
+/.shopping_list.json
