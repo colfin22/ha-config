@@ -77,7 +77,6 @@ git_status.txt
 !.storage/counter
 !.storage/timer
 !.storage/schedule
-!.storage/person
 !.storage/tag
 !.storage/energy
 !.storage/homeassistant.exposed_entities
@@ -126,3 +125,6 @@ www/cctv_map_plan.png
 /www/guide-*.png
 /solarcost/
 /.shopping_list.json
+
+# private: photos of the rooms
+/www/rooms.png
