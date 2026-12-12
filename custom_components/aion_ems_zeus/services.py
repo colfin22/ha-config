@@ -1085,6 +1085,8 @@ async def async_setup_services(hass: HomeAssistant) -> None:
 
     async def save_tariff_settings(call: ServiceCall) -> None:
         import json
+        from datetime import date, datetime
+        from math import isfinite
         core = _core(hass)
         tariff_mode = str(call.data.get("tariff_mode", "fixed") or "fixed").strip().lower()
         if tariff_mode not in {"fixed", "time_of_use"}:
@@ -1094,8 +1096,11 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         export_depreciation = call.data.get("export_depreciation")
         export_depreciation = None if export_depreciation in (None, "") else float(export_depreciation)
         standing_charge = float(call.data.get("standing_charge", 0.0))
-        if min(import_tariff, export_tariff, standing_charge) < 0 or (export_depreciation is not None and export_depreciation < 0):
-            raise vol.Invalid("Tariff values cannot be negative")
+        amounts = [import_tariff, export_tariff, standing_charge]
+        if export_depreciation is not None:
+            amounts.append(export_depreciation)
+        if not all(map(isfinite, amounts)) or standing_charge < 0 or (export_depreciation is not None and export_depreciation < 0):
+            raise vol.Invalid("Provide finite energy prices and non-negative standing charges and export depreciation")
         tou_periods = []
         if tariff_mode == "time_of_use":
             try:
@@ -1121,9 +1126,9 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                 start_min, end_min = sh * 60 + sm, eh * 60 + em
                 if start_min == end_min:
                     raise vol.Invalid(f"Tariff period {idx+1} cannot have the same start and end time")
-                rate = float(raw.get("import_tariff", 0.0))
-                if rate < 0:
-                    raise vol.Invalid("Tariff values cannot be negative")
+                rate = float(raw["import_tariff"])
+                if not isfinite(rate):
+                    raise vol.Invalid("Tariff price must be finite")
                 minutes = list(range(start_min, end_min)) if start_min < end_min else list(range(start_min, 1440)) + list(range(0, end_min))
                 if any(covered[m] for m in minutes):
                     raise vol.Invalid("Time-of-use tariff periods cannot overlap")
@@ -1135,6 +1140,50 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             # Keep a compatibility import rate for older Zeus surfaces. The live
             # Finance engine exposes the actual active/effective rate separately.
             import_tariff = sum(float(x["import_tariff"]) * (((int(x["end"][:2])*60+int(x["end"][3:])) - (int(x["start"][:2])*60+int(x["start"][3:]))) % 1440) for x in tou_periods) / 1440.0
+        from .finance_evidence import close_tariff_schedule
+        from homeassistant.util import dt as dt_util
+
+        old_tariff = core.registry.data.get("sources", {}).get("tariffs") or {}
+        now = dt_util.utcnow()
+        requested = str(call.data.get("tariff_valid_from") or "").strip()
+        effective = now
+        if requested:
+            if not call.data.get("confirm_tariff_validity"):
+                raise vol.Invalid("Confirm that these import and export rates were valid from the selected date")
+            try:
+                effective = dt_util.start_of_local_day(date.fromisoformat(requested))
+            except ValueError as err:
+                raise vol.Invalid("Tariff valid from must be a local date") from err
+            if effective > now:
+                raise vol.Invalid("Tariff valid from cannot be in the future")
+        currency = str(call.data["currency"]).upper()
+        unchanged = (
+            old_tariff.get("enabled") and old_tariff.get("tariff_mode", "fixed") == tariff_mode
+            and old_tariff.get("currency") == currency
+            and old_tariff.get("import_tariff") == import_tariff
+            and old_tariff.get("export_tariff") == export_tariff
+            and (old_tariff.get("tou_periods") or []) == tou_periods
+        )
+        prior = old_tariff.get("effective_from") or old_tariff.get("saved_at")
+        prior_start = dt_util.parse_datetime(prior) if isinstance(prior, str) else None
+        same_version = unchanged and (not requested or effective == prior_start)
+        if same_version and not requested:
+            if prior_start is not None:
+                effective = prior_start
+            requested = old_tariff.get("user_valid_from")
+        if requested:
+            histories = [*(old_tariff.get("tariff_schedule_history") or []),
+                         *(old_tariff.get("fixed_tariff_history") or [])]
+            for version in histories:
+                end = datetime.fromisoformat(version["valid_until"])
+                if end.tzinfo and effective < end:
+                    raise vol.Invalid("Tariff valid from overlaps an existing historical tariff version")
+            if (not same_version and old_tariff.get("enabled")
+                    and old_tariff.get("tariff_mode") != "dynamic" and prior_start
+                    and prior_start.tzinfo and effective <= prior_start):
+                raise vol.Invalid("A new tariff version must start after the current tariff version")
+        history = (list(old_tariff.get("tariff_schedule_history") or []) if same_version
+                   else close_tariff_schedule(old_tariff, effective))
         core.registry.data.setdefault("sources", {})["tariffs"] = {
             "enabled": True, "currency": str(call.data.get("currency", "CHF")).upper(),
             "tariff_mode": tariff_mode, "import_tariff": import_tariff, "export_tariff": export_tariff,
@@ -1144,7 +1193,15 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             "configured_import_tariff": import_tariff,
             "configured_tou_periods": list(tou_periods),
             "standing_charge": standing_charge, "vat_included": bool(call.data.get("vat_included", True)),
-            "saved_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
+            "saved_at": now.isoformat(),
+            "effective_from": effective.isoformat(),
+            "user_valid_from": requested or None,
+            "tariff_timezone": (
+                old_tariff.get("tariff_timezone") or str(dt_util.DEFAULT_TIME_ZONE)
+                if same_version else str(dt_util.DEFAULT_TIME_ZONE)
+            ),
+            "fixed_tariff_history": list(old_tariff.get("fixed_tariff_history") or []),
+            "tariff_schedule_history": history,
         }
         core.registry.data.setdefault("audit", []).append({"action": "save_tariff_settings"})
         await core.registry.async_save()
@@ -1153,7 +1210,11 @@ async def async_setup_services(hass: HomeAssistant) -> None:
 
     async def clear_tariff_settings(call: ServiceCall) -> None:
         core = _core(hass)
-        core.registry.data.setdefault("sources", {})["tariffs"] = {"enabled": False, "currency": "CHF", "tariff_mode": "fixed", "import_tariff": None, "export_tariff": None, "export_depreciation": None, "tou_periods": [], "standing_charge": 0.0, "vat_included": True}
+        from .finance_evidence import close_tariff_schedule
+        from homeassistant.util import dt as dt_util
+
+        old = core.registry.data.get("sources", {}).get("tariffs") or {}
+        core.registry.data.setdefault("sources", {})["tariffs"] = {"fixed_tariff_history": list(old.get("fixed_tariff_history") or []), "tariff_schedule_history": close_tariff_schedule(old, dt_util.utcnow()), "enabled": False, "currency": "CHF", "tariff_mode": "fixed", "import_tariff": None, "export_tariff": None, "export_depreciation": None, "tou_periods": [], "standing_charge": 0.0, "vat_included": True}
         core.registry.data.setdefault("audit", []).append({"action": "clear_tariff_settings"})
         await core.registry.async_save()
         core.refresh_pipeline()
@@ -1261,6 +1322,9 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             tariff["configured_tariff_mode"] = str(tariff.get("tariff_mode") or "fixed")
             tariff["configured_import_tariff"] = tariff.get("import_tariff")
             tariff["configured_tou_periods"] = list(tariff.get("tou_periods") or [])
+        from .finance_evidence import close_tariff_schedule
+
+        tariff["tariff_schedule_history"] = close_tariff_schedule(tariff, now)
         tariff.update({
             "enabled": True,
             "currency": currency,
@@ -1291,7 +1355,12 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         restore_mode = str(tariff.get("configured_tariff_mode") or "fixed")
         if restore_mode not in {"fixed", "time_of_use"}:
             restore_mode = "fixed"
+        from homeassistant.util import dt as dt_util
+
         tariff["tariff_mode"] = restore_mode
+        tariff["effective_from"] = dt_util.utcnow().isoformat()
+        tariff["user_valid_from"] = None
+        tariff["tariff_timezone"] = str(dt_util.DEFAULT_TIME_ZONE)
         if "configured_import_tariff" in tariff:
             tariff["import_tariff"] = tariff.get("configured_import_tariff")
         tariff["tou_periods"] = list(tariff.get("configured_tou_periods") or []) if restore_mode == "time_of_use" else []
@@ -1394,7 +1463,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         """Start Zeus trusted accounting at today or a selected local date."""
         from datetime import datetime
         from homeassistant.util import dt as dt_util
-        from .period_authority import configure_data_epoch
+        from .period_authority import configure_accounting_periods
         core = _core(hass)
         mode = str(call.data.get("mode", "today"))
         now = dt_util.now()
@@ -1413,7 +1482,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         settings["data_epoch"] = epoch.isoformat()
         core.registry.data.setdefault("audit", []).append({"action": "set_data_epoch", "epoch": epoch.isoformat()})
         await core.registry.async_save()
-        configure_data_epoch(epoch)
+        configure_accounting_periods(settings)
         core.settings_api.refresh()
         await core.device_analytics.async_refresh_recorder_energy()
         core.device_analytics.refresh()
@@ -1424,12 +1493,12 @@ async def async_setup_services(hass: HomeAssistant) -> None:
 
     async def clear_data_epoch(call: ServiceCall) -> None:
         """Restore full available Recorder history as Zeus accounting scope."""
-        from .period_authority import configure_data_epoch
+        from .period_authority import configure_accounting_periods
         core = _core(hass)
         core.registry.data.setdefault("home_settings", {})["data_epoch"] = None
         core.registry.data.setdefault("audit", []).append({"action": "clear_data_epoch"})
         await core.registry.async_save()
-        configure_data_epoch(None)
+        configure_accounting_periods(core.registry.data.get("home_settings") or {})
         core.settings_api.refresh()
         await core.device_analytics.async_refresh_recorder_energy()
         core.device_analytics.refresh()
@@ -1702,6 +1771,8 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             vol.Required("export_tariff"): vol.Coerce(float),
             vol.Optional("export_depreciation"): vol.Coerce(float),
             vol.Optional("tou_periods", default="[]"): cv.string,
+            vol.Optional("tariff_valid_from"): cv.string,
+            vol.Optional("confirm_tariff_validity", default=False): cv.boolean,
             vol.Optional("standing_charge", default=0.0): vol.Coerce(float),
             vol.Optional("vat_included", default=True): cv.boolean,
         }),
@@ -1843,6 +1914,8 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             vol.Required("export_tariff"): vol.Coerce(float),
             vol.Optional("export_depreciation"): vol.Coerce(float),
             vol.Optional("tou_periods", default="[]"): cv.string,
+            vol.Optional("tariff_valid_from"): cv.string,
+            vol.Optional("confirm_tariff_validity", default=False): cv.boolean,
             vol.Optional("standing_charge", default=0.0): vol.Coerce(float),
             vol.Optional("vat_included", default=True): cv.boolean,
         }))
@@ -1889,6 +1962,44 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             "on_time": str(call.data.get("on_time") or "22:00"),
             "off_time": str(call.data.get("off_time") or "06:00"),
         }
+        if not row["switch_entity"].startswith("switch."):
+            raise HomeAssistantError("Choose a switch entity.")
+        if any(existing.get("switch_entity") == row["switch_entity"] and existing.get("id") != device_id for existing in rows):
+            raise HomeAssistantError("This switch already has an automation card.")
+        if control_mode != "observe" and any(
+            device.get("control_entity") == row["switch_entity"]
+            for device in core.registry.data.get("devices", [])
+        ):
+            raise HomeAssistantError("This switch is already assigned to a registered device controller.")
+        existing_row = next((existing for existing in rows if existing.get("id") == device_id), {})
+        if not existing_row and len(rows) >= 30:
+            raise HomeAssistantError("Automations supports up to 30 devices.")
+        for field in (
+            "automation_enabled", "manual_override", "weekdays", "condition_match",
+            "conditions", "priority", "start_delay", "stop_delay", "min_runtime", "max_runtime",
+        ):
+            if field in call.data:
+                row[field] = call.data[field]
+            elif field in existing_row:
+                row[field] = existing_row[field]
+        if row.get("max_runtime") and row["max_runtime"] < row.get("min_runtime", 0):
+            raise HomeAssistantError("Maximum runtime must be at least the minimum runtime.")
+        for condition in row.get("conditions", []):
+            kind = condition["kind"]
+            value = condition.get("value", "")
+            if kind in {"temperature", "tariff", "state"} and not condition.get("entity_id"):
+                raise HomeAssistantError("Choose a Home Assistant entity for each entity condition.")
+            if kind in {"solar", "soc", "temperature", "tariff", "sunrise", "sunset"}:
+                try:
+                    number = float(value)
+                    if not (-1e9 <= number <= 1e9):
+                        raise ValueError
+                    if kind in {"sunrise", "sunset"}:
+                        condition["value"] = str(int(value))
+                        if abs(number) > 720:
+                            raise ValueError
+                except ValueError as err:
+                    raise HomeAssistantError("Enter a numeric threshold or a whole sunrise/sunset offset within 720 minutes.") from err
         replaced = False
         for index, existing in enumerate(rows):
             if str(existing.get("id") or "") == device_id:
@@ -1928,10 +2039,27 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         vol.Optional("power_entity", default=""): vol.Any("", cv.entity_id),
         vol.Optional("control_enabled", default=False): cv.boolean,
         vol.Optional("control_mode", default=""): vol.In(["", "observe", "zeus", "home_assistant"]),
-        vol.Optional("trigger_mode", default="surplus"): vol.In(["surplus", "time"]),
+        vol.Optional("trigger_mode", default="surplus"): vol.In(["surplus", "time", "conditions"]),
         vol.Optional("solar_surplus_w", default=1000): vol.All(vol.Coerce(int), vol.Range(min=1, max=50000)),
         vol.Optional("on_time", default="22:00"): cv.string,
         vol.Optional("off_time", default="06:00"): cv.string,
+        vol.Optional("automation_enabled"): cv.boolean,
+        vol.Optional("manual_override"): vol.In(["auto", "on", "off"]),
+        vol.Optional("weekdays"): [vol.All(vol.Coerce(int), vol.Range(min=0, max=6))],
+        vol.Optional("condition_match"): vol.In(["all", "any"]),
+        vol.Optional("conditions"): vol.All([
+            {
+                vol.Required("kind"): vol.In(["solar", "soc", "temperature", "tariff", "state", "sunrise", "sunset", "daylight", "night"]),
+                vol.Optional("operator"): vol.In(["at_least", "at_most"]),
+                vol.Optional("value"): cv.string,
+                vol.Optional("entity_id"): vol.Any("", cv.entity_id),
+            },
+        ], vol.Length(max=8)),
+        vol.Optional("priority"): vol.All(vol.Coerce(int), vol.Range(min=0, max=30)),
+        vol.Optional("start_delay"): vol.All(vol.Coerce(int), vol.Range(min=0, max=86400)),
+        vol.Optional("stop_delay"): vol.All(vol.Coerce(int), vol.Range(min=0, max=86400)),
+        vol.Optional("min_runtime"): vol.All(vol.Coerce(int), vol.Range(min=0, max=1440)),
+        vol.Optional("max_runtime"): vol.All(vol.Coerce(int), vol.Range(min=0, max=1440)),
     }))
     async_register_admin_service(hass, DOMAIN, SERVICE_REMOVE_SWITCH_HUB_DEVICE, remove_switch_hub_device, schema=vol.Schema({
         vol.Required("device_id"): cv.string,

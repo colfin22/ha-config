@@ -126,5 +126,56 @@ def allocate_month(statistics, ids, units, start, end, measured_kwh, diagnostics
         "battery_share": round(100 * battery / measured_kwh, 1),
         "unallocated_share": round(max(0.0, 100.0 - 100.0 * (pv + battery + grid) / measured_kwh), 1),
         "evidence_coverage_percent": round(100 * matched / duration, 1),
+        "all_hours_matched": matched == duration,
         "attribution_method": "Modelled proportional allocation from synchronized hourly Recorder means",
+    }
+
+
+def apply_registered_allocation(row, matches):
+    """Apply the same absolute hourly allocations as Registered Device Economics."""
+    energy = row["consumption_kwh"]
+    row["allocation_status"] = "Equivalent whole-unit allocation unavailable"
+    if not matches or any(item.get("energy_coverage") != "period_total" for item in matches):
+        return
+    # Keep the independent consumption path and reject mismatched meter scope.
+    if abs(energy - sum(item["energy_kwh"] for item in matches)) > .003 * len(matches):
+        row["allocation_status"] = "Monthly meter total differs from attribution meter total"
+        return
+    amounts = {key: sum(item[key + "_kwh"] for item in matches)
+               for key in ("solar", "battery", "grid")}
+    residual = sum(item["unknown_source_kwh"] for item in matches)
+    if energy > 0:
+        for key, amount in (("pv", amounts["solar"]), ("battery", amounts["battery"]),
+                            ("grid", amounts["grid"]), ("unallocated", residual),
+                            ("self_sufficiency", amounts["solar"] + amounts["battery"])):
+            row[key if key == "self_sufficiency" else key + "_share"] = round(100 * amount / energy, 1)
+    totals = [item["finance"] for item in matches]
+    covered = [item["covered_grid_cost"] for item in totals if item["covered_grid_cost"] is not None]
+    row.update(
+        allocation_status="Shared registered-device hourly allocation",
+        covered_grid_cost=round(sum(covered), 4) if covered else None,
+        priced_grid_kwh=sum(item["priced_grid_kwh"] for item in totals),
+        unpriced_grid_kwh=sum(item["unpriced_grid_kwh"] for item in totals),
+        cost=round(sum(item["grid_cost"] for item in totals), 4)
+        if all(item["grid_cost"] is not None for item in totals) else None,
+        cost_status="; ".join(dict.fromkeys(item["cost_status"] for item in totals)),
+    )
+
+
+
+def monthly_cost_totals(elapsed):
+    """Keep covered cost when another elapsed month lacks financial evidence."""
+    covered = [row["covered_grid_cost"] for row in elapsed if row.get("covered_grid_cost") is not None]
+    complete = bool(elapsed) and all(row.get("cost") is not None for row in elapsed)
+    allocated = any(row.get("grid_share") is not None or row.get("covered_grid_cost") is not None
+                    for row in elapsed)
+    return {
+        "covered_grid_cost": round(sum(covered), 4) if covered else None,
+        "cost": round(sum(row["cost"] for row in elapsed), 2) if complete else None,
+        "priced_grid_kwh": sum(row.get("priced_grid_kwh") or 0 for row in elapsed) if covered else None,
+        "unpriced_grid_kwh": sum(row.get("unpriced_grid_kwh") or 0 for row in elapsed) if covered else None,
+        "source_allocation_partial": allocated and any(
+            row.get("grid_share") is None and row.get("consumption_kwh") != 0
+            or (row.get("unallocated_share") or 0) > 0 for row in elapsed
+        ),
     }

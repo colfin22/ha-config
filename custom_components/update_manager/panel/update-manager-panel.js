@@ -47,6 +47,14 @@ const PANEL_PATH = "/update-manager";
 // announcement blog link (_fetchCoreAnnouncement) -- see that method's own
 // comment.
 const CORE_UPDATE_ENTITY_ID = "update.home_assistant_core_update";
+// _updateAllInGroup's own send-order rank (see that method's own comment
+// for the full reasoning): 0 for an ordinary "safe"-tier update, 1 for
+// Core itself, 2 for anything with device_class "firmware".
+function coreDispatchRank(hass, entityId) {
+  if (entityId === CORE_UPDATE_ENTITY_ID) return 1;
+  const state = hass.states[entityId];
+  return state && state.attributes && state.attributes.device_class === "firmware" ? 2 : 0;
+}
 // Raw MDI SVG path data, not an icon name -- hass-tabs-subpage's tabs
 // render via ha-svg-icon (.path=), unlike <ha-icon icon="mdi:...">
 // elsewhere in this file, which resolves a name to a path itself at
@@ -781,7 +789,7 @@ function statusText(tr, u, settings, hass) {
 // statusText above.
 // Standalone (a pill of its own, not embedded in a sentence), so its
 // absoluteWhen result is capitalized here -- the one place that's correct.
-function timerBadge(tr, u, settings, hass) {
+function timerBadge(tr, u, settings, hass, narrow) {
   // Same override as statusText above, checked first here too -- the
   // Updates list row's own spinner (see installingIndicatorNode,
   // _buildListRow) replaces the normal countdown pill entirely while an
@@ -801,14 +809,17 @@ function timerBadge(tr, u, settings, hass) {
   }
   if (u.status === "waiting") {
     const projected = projectedAutoInstallTime(u, settings);
-    if (projected) return { icon: ICON_AUTO_DOWNLOAD, text: capitalize(absoluteWhen(tr, projected, hass, true)) };
+    if (projected) return { icon: ICON_AUTO_DOWNLOAD, text: capitalize(absoluteWhen(tr, projected, hass, true, narrow)) };
     if (u.remaining_seconds != null) {
-      return { icon: ICON_CLOCK_OUTLINE, text: capitalize(absoluteWhen(tr, u.ready_at, hass, true)) };
+      return { icon: ICON_CLOCK_OUTLINE, text: capitalize(absoluteWhen(tr, u.ready_at, hass, true, narrow)) };
     }
     return { icon: ICON_CLOCK_OUTLINE, text: tr.relative_soon };
   }
   if (u.pending_install) {
-    return { icon: ICON_AUTO_DOWNLOAD, text: capitalize(absoluteWhen(tr, u.pending_install.execute_at, hass, true)) };
+    return {
+      icon: ICON_AUTO_DOWNLOAD,
+      text: capitalize(absoluteWhen(tr, u.pending_install.execute_at, hass, true, narrow)),
+    };
   }
   return null;
 }
@@ -956,6 +967,99 @@ function buildVerdictLineRow(iconPath, text, title) {
   row.appendChild(icon);
   row.appendChild(span);
   return row;
+}
+
+// Same icon+text pairing the community verdict pill/badge already uses
+// everywhere else in this panel (verdictIcon/verdictBadge, the Updates
+// list row's own trailing badge, buildVerdictLineRow above). Direct user
+// feedback, 2026-08-14: the timeline's own community detail line showed
+// the exact same fact as plain text only, with no icon at all, breaking
+// the visual link a user would otherwise recognize from that badge.
+// --mdc-icon-size (16px) and .step-detail's own font-size/color still
+// apply (this stays a .step-detail at heart), only icon+gap is added.
+// The text itself lives in its own .step-detail-icon-content wrapper, not
+// directly in this flex row, so a caller can append further block content
+// (buildReasonList) right after the text and have it stack naturally
+// underneath, left-aligned with that text, direct user feedback,
+// 2026-11-29: a sibling element appended to `content` instead needed its
+// own margin hand-tuned to match this icon's width, fragile and wrong the
+// one time that width changed. Returns the wrapper, not `detail` itself,
+// exactly for that reason.
+// variant (optional, "healthy"/"problematic"): tints the icon itself with
+// the exact same success/warning tokens verdictBadge's own row pill
+// already uses (see .verdict-icon-healthy/-problematic), direct user
+// feedback, 2026-11-29: shape alone (alert vs. thumb-up) still read as
+// unrelated to that colored badge, color is what actually ties the two
+// together at a glance.
+// title (optional): a hover disclaimer, same purpose as
+// buildVerdictLineRow's own `title` param above.
+// Module-level (not a timeline-only closure) since direct user feedback,
+// 2026-12-06, asked for the timeline's own Nov-29 verdict-line/reason-list
+// cleanup to also apply to the History tab's own Community section
+// (_buildCommunitySection's own renderInfo), which has no `step` of its
+// own to build into -- any element works here, nothing about this
+// function assumes a timeline step.
+function addDetailWithIcon(content, iconPath, text, variant = null, title = null) {
+  const detail = document.createElement("div");
+  detail.className = "step-detail step-detail-icon";
+  if (title) detail.title = title;
+  const icon = document.createElement("ha-svg-icon");
+  icon.path = iconPath;
+  if (variant) icon.classList.add(`verdict-icon-${variant}`);
+  detail.appendChild(icon);
+  const wrapper = document.createElement("div");
+  wrapper.className = "step-detail-icon-content";
+  const span = document.createElement("span");
+  span.textContent = text;
+  wrapper.appendChild(span);
+  detail.appendChild(wrapper);
+  content.appendChild(detail);
+  return wrapper;
+}
+
+// Renders a communityDetailPlan's own plan.lines into `container`: one
+// addDetailWithIcon row per line, a trailing colon (not the translation's
+// own period) whenever a reason list actually follows, and one real <ul>
+// of reasons under a problematic line that has any (yours first, then
+// everyone else's, no separate heading) -- see communityDetailPlan's own
+// comment for why that list is never shown for a problematic line with
+// nothing to list, or for a healthy one at all. Shared by the timeline's
+// own addCommunityDetail and the History card's own renderInfo, found by
+// review, 2026-12-06: both kept their own copy of this exact loop after
+// addDetailWithIcon was hoisted, differing only in which outer variable
+// captured its return values. title (optional): passed straight through
+// to addDetailWithIcon's own disclaimer tooltip param.
+// Returns { problematicWrapper, myReasonEl }, both null when plan.lines
+// has no problematic line at all: problematicWrapper is that line's own
+// wrapper (addReportControls' own attach point for its form), myReasonEl
+// the <li> built for your own reason, if you gave one (addReportControls'
+// own viewEl). Only the timeline's own addCommunityDetail uses either.
+function renderCommunityVerdictLines(container, tr, plan, title = null) {
+  let problematicWrapper = null;
+  let myReasonEl = null;
+  for (const line of plan.lines) {
+    const hasReasonList = line.direction === "problematic" && (plan.myReason || plan.reasons.length > 0);
+    const wrapper = addDetailWithIcon(
+      container, line.icon, hasReasonList ? line.text.replace(/\.$/, ":") : line.text, line.direction, title
+    );
+    if (line.direction === "problematic") problematicWrapper = wrapper;
+    if (!hasReasonList) continue;
+    const list = buildReasonList(tr, plan.reasons);
+    if (plan.myReason) {
+      myReasonEl = document.createElement("li");
+      myReasonEl.textContent = reasonLineText(tr, plan.myReason, false);
+      appendReasonLink(myReasonEl, plan.myReason);
+      list.insertBefore(myReasonEl, list.firstChild);
+    }
+    wrapper.appendChild(list);
+    if (plan.hiddenCount > 0) {
+      const more = document.createElement("p");
+      more.className = "hint";
+      more.textContent = tr.community_problematic_reasons_more(plan.hiddenCount);
+      wrapper.appendChild(more);
+    }
+  }
+  return { problematicWrapper, myReasonEl };
 }
 
 // The one combined "Category: notes" line every reason display shows,
@@ -1495,20 +1599,26 @@ function useAmPm(hass) {
 // update {when}", "Will update automatically {when}"), where a capital
 // "Tomorrow" would be wrong. The one caller that shows it standalone (the
 // Updates list's own trailing pill) capitalizes it itself.
-// `compact`, when true, drops the "today"/"tomorrow" word whenever the bare
-// clock time already makes it unambiguous -- direct user feedback,
-// 2026-08-01: the Updates list's own trailing timer pill (timerBadge,
-// the only caller that passes this) sits right next to the entity title on
-// the same row, and "Today 21:30" was often wide enough to crowd that
-// title out. Left off (the default) for the dialog's own status sentence
-// and the History detail rows, both of which have the room and genuinely
-// benefit from the explicit word.
+// `compact`, when true, shortens things for the Updates list's own trailing
+// timer pill (timerBadge, the only caller that passes this), which sits
+// right next to the entity title on the same row and has no room to spare.
+// Left off (the default) for the dialog's own status sentence and the
+// History detail rows, both of which have the room and genuinely benefit
+// from the explicit word regardless of device.
+// `narrow`, HA's own narrow-viewport signal (see this panel's own `narrow`
+// setter), only changes anything together with `compact`: on an actually
+// wide (desktop) viewport that pill has enough room to always spell the day
+// out, same as the dialog; only a narrow (mobile) viewport needs the
+// shorter forms below (a short weekday abbreviation, e.g. "Sun", same
+// treatment for dayDiff 1 through 6 alike -- direct user feedback,
+// 2026-12-09, the mobile pill used to keep spelling "Tomorrow" out even
+// though every other day already got the short form).
 // Midnight of d's own calendar day, as a plain timestamp -- shared by
 // absoluteWhen's own day-diff below and daysSince further down (found by
 // /simplify review: each had declared its own identical local copy).
 const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 
-function absoluteWhen(tr, iso, hass, compact) {
+function absoluteWhen(tr, iso, hass, compact, narrow) {
   if (!iso) return tr.dash;
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
@@ -1541,19 +1651,23 @@ function absoluteWhen(tr, iso, hass, compact) {
     return tr.when_today(time);
   }
   if (dayDiff === 1) {
-    // Only droppable once the target's own clock time has already passed
-    // for today (e.g. it's 20:00 now and this is tomorrow's 09:00) -- only
-    // then is a bare time unambiguous, since that same clock time already
-    // happened today and naturally reads as its next occurrence, tomorrow.
-    // If the target time hasn't passed yet today (tomorrow's 20:00 while
-    // it's 08:00 now), a bare "20:00" would look identical to a same-day
-    // 20:00 -- the word has to stay in that case. `time &&` guards this
-    // shortcut out entirely when time is null -- a bare "00:00" would
-    // otherwise (00:00 always being <= whatever "now"'s own clock is)
-    // almost always have taken this branch, showing the exact ambiguous
-    // digits this whole fix exists to avoid, with no day word to anchor it.
-    if (compact && time && date.getHours() * 60 + date.getMinutes() <= now.getHours() * 60 + now.getMinutes()) {
+    // Mobile only (see this function's own docstring): the target's own
+    // clock time has already passed today's, so that same clock time
+    // already happened and naturally reads as its next occurrence,
+    // tomorrow. Desktop always takes the tr.when_tomorrow(time) fallback
+    // below instead, room to spare.
+    if (compact && narrow && time && date.getHours() * 60 + date.getMinutes() <= now.getHours() * 60 + now.getMinutes()) {
       return time;
+    }
+    // Mobile pill: direct user feedback, 2026-12-09 -- same short weekday
+    // abbreviation as the dayDiff 2-6 branch below, instead of spelling
+    // "Tomorrow" out, for the same room-to-spare reasoning (this is the
+    // one dayDiff this function used to special-case away from that
+    // treatment; no longer, now that the mobile pill treats every day
+    // name the same way). Desktop still always spells "Tomorrow" out.
+    if (compact && narrow) {
+      const weekday = date.toLocaleDateString(locale, { weekday: "short" });
+      return tr.when_weekday(weekday, time);
     }
     return tr.when_tomorrow(time);
   }
@@ -1561,12 +1675,12 @@ function absoluteWhen(tr, iso, hass, compact) {
   // this function too now, not just future projections -- direct user
   // feedback, 2026-08-13: "Aug 12" showed for literally yesterday, since
   // every branch below this point used to only ever fire for dayDiff > 0.
-  // No compact-mode bare-time shortcut here (unlike dayDiff === 1 above):
-  // a bare time for yesterday would look identical to today's, and
-  // there's no "already passed today" trick to disambiguate it with.
   if (dayDiff === -1) return tr.when_yesterday(time);
   if (Math.abs(dayDiff) > 1 && Math.abs(dayDiff) < 7) {
-    return tr.when_weekday(date.toLocaleDateString(locale, { weekday: "long" }), time);
+    // Mobile pill: a weekday abbreviation ("Sun") instead of the full name
+    // ("Sunday"), same room-to-spare reasoning as dayDiff === 1 above.
+    const weekday = date.toLocaleDateString(locale, { weekday: compact && narrow ? "short" : "long" });
+    return tr.when_weekday(weekday, time);
   }
   return tr.when_date(date.toLocaleDateString(locale, { day: "numeric", month: "short" }), time);
 }
@@ -2692,6 +2806,15 @@ function _decorateReleaseNotes(notes, releaseUrl, fromVersion) {
   return _stripImageDimensions(_replaceGithubEmojiShortcodes(linkified));
 }
 
+// Mirrors release_notes_decoration.py's own is_supervisor_no_changelog_placeholder
+// exactly -- see that function's own comment for why Supervisor's add-on
+// changelog endpoint returns this exact sentence as an ordinary 200
+// response instead of an empty one, fooling a plain truthiness check.
+const _SUPERVISOR_NO_CHANGELOG_RE = /^No changelog found for .+!$/;
+function _isSupervisorNoChangelogPlaceholder(text) {
+  return !!text && _SUPERVISOR_NO_CHANGELOG_RE.test(text);
+}
+
 // Confirmed live, 2026-11-27, against a real release (frenck/spook
 // v5.12.0): GitHub's own release editor writes a raw <img width="1600"
 // height="947" ...> tag for a drag-and-dropped screenshot. ha-markdown's
@@ -3685,6 +3808,14 @@ class UpdateManagerPanel extends HTMLElement {
       result && typeof result === "object"
         ? { notes: result.release_notes, messages: result.messages || [] }
         : { notes: result, messages: [] };
+    // Supervisor's own "no changelog" placeholder (see
+    // _isSupervisorNoChangelogPlaceholder's own comment) can come back
+    // through this exact call for a Supervisor add-on -- it does support
+    // RELEASE_NOTES (confirmed live, 2026-12-08, correcting an earlier
+    // assumption elsewhere in this project that it supported neither this
+    // nor release_summary at all), so treated as no notes here too, not
+    // just in the release_summary branch below this method's own caller.
+    if (_isSupervisorNoChangelogPlaceholder(normalized.notes)) normalized.notes = null;
     // Only a real result is worth caching. A resolved-but-empty one (seen
     // live, 2026-11-30, a Supervisor add-on whose changelog wasn't ready
     // yet the first time this dialog was opened) has no releaseUrl to fall
@@ -4486,32 +4617,44 @@ class UpdateManagerPanel extends HTMLElement {
   // since a "ready" entity is never skipped/postponed by our own grouping
   // to begin with.
   //
-  // No real client-side tiering here, just the one Core-first tie-break
-  // sorted in just above. The actual disruption-order decision (only
-  // Core and a ZHA firmware update genuinely wait on each other, see
-  // install_tiers.py's own module docstring for the full, reconsidered
-  // reasoning) is enforced server-side, in rollout_manager.py's own
-  // tier gate, the exact same shared gate every dispatch path already
-  // goes through regardless of how it was triggered. Every request in
-  // the array still fires, let the server decide per entity_id whether
-  // to actually dispatch now or hold it back. See _buildUpdatesList's
-  // own "ready" row loop (this._tierWaiting/this._stuck) for how the
-  // panel shows that back.
+  // No real client-side tiering here, just a small, deliberately narrow
+  // send-order tie-break for two specific pairings rollout_manager.py's own
+  // tier gate already decides the real outcome for (see install_tiers.py's
+  // own module docstring for the full, reconsidered reasoning): it stays
+  // the one place that can see an in-flight entry or a real ZHA network
+  // membership, this only nudges which request reaches it first when
+  // several are fired in the exact same breath. Every request in the array
+  // still fires regardless of rank, let the server decide per entity_id
+  // whether to actually dispatch now or hold it back. See
+  // _buildUpdatesList's own "ready" row loop (this._tierWaiting/
+  // this._stuck) for how the panel shows that back.
   async _updateAllInGroup(group) {
     const entityIds = group.entities
       .filter((u) => !this._isEffectivelyInstalling(u.entity_id))
       .map((u) => u.entity_id)
-      // Core moved to the front, not a reintroduction of client-side
-      // tiering (see the comment just below): rollout_manager.py's own
-      // tier gate already decides who actually waits for whom, this
-      // only breaks the tie on who gets there first when both are
-      // requested in the exact same breath. .map(...) below still fires
-      // every request in the array's own order (each callWS call itself
-      // sends synchronously, before Promise.allSettled awaits any of
-      // them), so Core's own request reaches the server, and claims its
-      // own tier-gate slot, before a ZHA firmware request in the same
-      // batch gets the chance to.
-      .sort((a, b) => (a === CORE_UPDATE_ENTITY_ID ? -1 : b === CORE_UPDATE_ENTITY_ID ? 1 : 0));
+      // .map(...) below still fires every request in the array's own
+      // order (each callWS call itself sends synchronously, before
+      // Promise.allSettled awaits any of them), so this rank is also the
+      // order each request actually reaches the server in:
+      // 0: everything else ("safe"-tier, the overwhelming majority of
+      //    real updates) -- sent before Core specifically so
+      //    rollout_manager.py's own _pending_safe_tier_entity sees them as
+      //    already in-flight and defers Core's own request instead (capped
+      //    at 3 minutes there), rather than Core's own backup pausing them
+      //    mid-install a moment later. Direct user feedback, 2026-12-08:
+      //    most of these need HA to restart to actually finish anyway,
+      //    which Core's own update is about to do regardless, so there's
+      //    nothing to lose by letting them go first.
+      // 1: Core itself.
+      // 2: device_class "firmware" -- keeps this pairing's own pre-existing
+      //    tie-break (Core reaches the gate first, same as before this
+      //    change) intact: a ZHA firmware update shares Core's own
+      //    process, the one pairing install_tiers.py's own "zha_firmware"
+      //    entry splits out for exactly this reason. Read straight off
+      //    hass.states (device_class is already a plain entity attribute,
+      //    no extra wiring needed): the real ZHA-specifically check stays
+      //    server-side, this only needs to be conservative, not exact.
+      .sort((a, b) => coreDispatchRank(this._hass, a) - coreDispatchRank(this._hass, b));
     if (!entityIds.length) return;
     // Fired immediately, before any of the actual dispatch/reload work
     // below -- clicking Update all otherwise showed nothing happening
@@ -5005,7 +5148,7 @@ class UpdateManagerPanel extends HTMLElement {
         // own (_buildHistoryList), direct user feedback, 2026-11-05.
         const supportingText = [
           deviceAreaName(this._hass, entityId),
-          u ? formatVersionJump(u.installed_version, u.latest_version, u.installed_version_real, u.latest_version_real) : null,
+          u ? formatVersionJump(u.installed_version_display, u.latest_version_display, u.installed_version_real, u.latest_version_real) : null,
         ]
           .filter(Boolean)
           .join(" ⋅ ");
@@ -5399,13 +5542,13 @@ class UpdateManagerPanel extends HTMLElement {
               u.entity_id,
               [
                 deviceAreaName(this._hass, u.entity_id),
-                formatVersionJump(u.installed_version, u.latest_version, u.installed_version_real, u.latest_version_real) +
+                formatVersionJump(u.installed_version_display, u.latest_version_display, u.installed_version_real, u.latest_version_real) +
                   (u.status === "skipped" && !installingNow ? ` (${tr.status_skipped_suffix})` : ""),
               ]
                 .filter(Boolean)
                 .join(" ⋅ "),
               () => this._openDetailDialog(u.entity_id),
-              timerBadge(tr, u, this._settings, this._hass),
+              timerBadge(tr, u, this._settings, this._hass, this._narrow),
               verdictBadge(tr, u.community_verdict)
             )
           );
@@ -5757,7 +5900,7 @@ class UpdateManagerPanel extends HTMLElement {
     list.appendChild(
       this._buildListRow(
         entry.entity_id,
-        formatVersionJump(entry.from_version, entry.to_version, entry.from_version_real, entry.to_version_real),
+        formatVersionJump(entry.from_version_display || entry.from_version, entry.to_version_display || entry.to_version, entry.from_version_real, entry.to_version_real),
         () => this._openDetailDialog(entry.entity_id, entry)
       )
     );
@@ -5784,8 +5927,11 @@ class UpdateManagerPanel extends HTMLElement {
     healthyBtn.size = "s";
     healthyBtn.iconPath = verdictIcon(false);
     // Zero stays icon-only (centered, no "0" reading like an error) --
-    // only a real count earns a visible label.
+    // only a real count earns a visible label. vote-nudge-icon-only drives
+    // the CSS rule that zeroes the icon/label gap, but only for this
+    // no-label case -- see that rule's own comment.
     if (counts.healthy_count > 0) healthyBtn.label = String(counts.healthy_count);
+    else healthyBtn.classList.add("vote-nudge-icon-only");
     healthyBtn.setAttribute("aria-label", tr.community_verdict_healthy(counts.healthy_count));
     healthyBtn.addEventListener("click", () =>
       _runProgressAction(healthyBtn, async () => {
@@ -5809,6 +5955,7 @@ class UpdateManagerPanel extends HTMLElement {
     // only a real count earns a visible label. Set before the icon below
     // (appended after, not wiped by it) -- see that append's own comment.
     if (counts.problematic_count > 0) reportBtn.textContent = String(counts.problematic_count);
+    else reportBtn.classList.add("vote-nudge-icon-only");
     reportBtn.setAttribute("aria-label", tr.community_verdict_problematic(counts.problematic_count));
     const reportIcon = document.createElement("ha-svg-icon");
     reportIcon.slot = "start";
@@ -5917,7 +6064,7 @@ class UpdateManagerPanel extends HTMLElement {
         // information within a single day). Every other section's own
         // heading already places it roughly in time, so repeating that in
         // every single row under it was redundant. Direct user feedback.
-        const versionJump = formatVersionJump(entry.from_version, entry.to_version, entry.from_version_real, entry.to_version_real);
+        const versionJump = formatVersionJump(entry.from_version_display || entry.from_version, entry.to_version_display || entry.to_version, entry.from_version_real, entry.to_version_real);
         const supporting =
           section.key === "today" ? `${versionJump} ⋅ ${relativeTime(tr, entry.installed_at)}` : versionJump;
         // Same download-icon pill _buildListRow already renders for the
@@ -6155,46 +6302,6 @@ class UpdateManagerPanel extends HTMLElement {
       detail.textContent = text;
       content.appendChild(detail);
     };
-    // Same icon+text pairing the community verdict pill/badge already uses
-    // everywhere else in this panel (verdictIcon/verdictBadge, the Updates
-    // list row's own trailing badge, the standalone Community section's
-    // own buildVerdictLineRow). Direct user feedback, 2026-08-14: the
-    // timeline's own community detail line showed the exact same fact as
-    // plain text only, with no icon at all, breaking the visual link a
-    // user would otherwise recognize from that badge. --mdc-icon-size
-    // (18px), same as .dialog-community-verdict-line's own real icon
-    // size, .step-detail's own smaller font-size/color still applies
-    // here (this stays a .step-detail at heart), only icon+gap is added.
-    // The text itself lives in its own .step-detail-icon-content wrapper,
-    // not directly in this flex row, so a caller can append further block
-    // content (addCommunityDetail's own buildReasonList) right after the
-    // text and have it stack naturally underneath, left-aligned with that
-    // text, direct user feedback, 2026-11-29: a sibling element appended
-    // to `content` instead needed its own margin hand-tuned to match this
-    // icon's width, fragile and wrong the one time that width changed.
-    // Returns the wrapper, not `detail` itself, exactly for that reason.
-    // variant (optional, "healthy"/"problematic"): tints the icon itself
-    // with the exact same success/warning tokens verdictBadge's own row
-    // pill already uses (see .verdict-icon-healthy/-problematic below),
-    // direct user feedback, 2026-11-29: shape alone (alert vs. thumb-up)
-    // still read as unrelated to that colored badge, color is what
-    // actually ties the two together at a glance.
-    const addDetailWithIcon = (content, iconPath, text, variant = null) => {
-      const detail = document.createElement("div");
-      detail.className = "step-detail step-detail-icon";
-      const icon = document.createElement("ha-svg-icon");
-      icon.path = iconPath;
-      if (variant) icon.classList.add(`verdict-icon-${variant}`);
-      detail.appendChild(icon);
-      const wrapper = document.createElement("div");
-      wrapper.className = "step-detail-icon-content";
-      const span = document.createElement("span");
-      span.textContent = text;
-      wrapper.appendChild(span);
-      detail.appendChild(wrapper);
-      content.appendChild(detail);
-      return wrapper;
-    };
     // Trailing (not leading, unlike addDetailWithIcon above) xs info
     // button, opening a modal with the AI safety check's own real reason
     // text. Direct user feedback, 2026-11-26: a real "passed" verdict
@@ -6336,47 +6443,9 @@ class UpdateManagerPanel extends HTMLElement {
         effectiveTrustedVotersMatched,
         communityProblematicReasons
       );
-      let problematicWrapper = null;
-      for (const line of plan.lines) {
-        // A trailing colon, not the translation's own period, whenever a
-        // bulleted breakdown actually follows right below this line (see
-        // buildReasonList's own <ul> further down). Direct user feedback,
-        // 2026-11-29: a flat period read as two
-        // unrelated facts stacked on top of each other, not one sentence
-        // introducing its own detail. Never touches the healthy direction
-        // (never followed by a reason list) or a problematic line with
-        // nothing to list below it (no myReason, nobody else's reason
-        // known either): that one stays a plain, self-contained sentence.
-        const hasReasonList = line.direction === "problematic" && (plan.myReason || plan.reasons.length > 0);
-        const wrapper = addDetailWithIcon(step, line.icon, hasReasonList ? line.text.replace(/\.$/, ":") : line.text, line.direction);
-        if (line.direction === "problematic") problematicWrapper = wrapper;
-        if (line.direction !== "problematic") continue;
-        if (!hasReasonList) continue;
-        // One real <ul>, yours first (same "attached to your own vote, not
-        // buried unattributed in the generic list" reasoning
-        // _buildCommunitySection already used for this), then everyone
-        // else's, no separate "Reported reasons" heading in between.
-        // Direct user feedback, 2026-11-29: the colon-ended sentence right
-        // above already introduces this exact list. Appended into the
-        // sentence's own wrapper, not as a separate sibling of it, so it
-        // lines up under the sentence text by construction (same flex
-        // column), not via a margin guessed to match the icon's width.
-        const list = buildReasonList(tr, plan.reasons);
-        if (plan.myReason) {
-          myReasonEl = document.createElement("li");
-          myReasonEl.textContent = reasonLineText(tr, plan.myReason, false);
-          appendReasonLink(myReasonEl, plan.myReason);
-          list.insertBefore(myReasonEl, list.firstChild);
-        }
-        wrapper.appendChild(list);
-        if (plan.hiddenCount > 0) {
-          const more = document.createElement("p");
-          more.className = "hint";
-          more.textContent = tr.community_problematic_reasons_more(plan.hiddenCount);
-          wrapper.appendChild(more);
-        }
-      }
-      return problematicWrapper;
+      const rendered = renderCommunityVerdictLines(step, tr, plan);
+      myReasonEl = rendered.myReasonEl;
+      return rendered.problematicWrapper;
     };
 
     // The report/update-report action itself, moved here from the old
@@ -6490,8 +6559,8 @@ class UpdateManagerPanel extends HTMLElement {
       // actionable of the two labels wins once merged, same as
       // Announcement already being folded into this step silently rather
       // than getting a combined title of its own.
-      const step = addStep("var(--success-color)", ICON_CHECK_CIRCLE, tr.group_ready, absoluteWhen(tr, u.available_since, this._hass));
-      addDetail(step, `${formatVersionJump(u.installed_version, u.latest_version, u.installed_version_real, u.latest_version_real)} [${size}]`);
+      const step = addStep("var(--success-color)", ICON_CHECK_CIRCLE, tr.group_ready, absoluteWhen(tr, u.version_available_since || u.available_since, this._hass));
+      addDetail(step, `${formatVersionJump(u.installed_version_display, u.latest_version_display, u.installed_version_real, u.latest_version_real)} [${size}]`);
       const problematicWrapper = addCommunityDetail(step);
       addOtherJumpsDetail(step);
       if (!moveReportControlsToCancelStep) addReportControls(step, null, problematicWrapper);
@@ -6501,11 +6570,19 @@ class UpdateManagerPanel extends HTMLElement {
       // shown together may ever share an icon, so unlike an earlier
       // version of this method, state (waiting/active/done) is expressed
       // only through --timeline-color and the .not-enabled dimming, never
-      // by swapping in ICON_CLOCK_OUTLINE. available_since is a real,
-      // stable fact (coordinator.py's own cache entry, set once per
-      // version and never recomputed) known from the very first tick this
-      // version was ever seen -- shown regardless of waiting/done, not
-      // only once done. The version jump itself (installed -> latest,
+      // by swapping in ICON_CLOCK_OUTLINE. version_available_since is a
+      // real, stable fact (coordinator.py's own cache entry, set once per
+      // exact version and never recomputed for that same version) known
+      // from the very first tick this version was ever seen -- shown
+      // regardless of waiting/done, not only once done. Deliberately not
+      // available_since: that's the wait-period anchor, which a patch-level
+      // follow-up release can leave pointing at an older, superseded
+      // version (issue #17's own fix) -- showing that one here looked like
+      // a stale/wrong date next to the version actually named in the
+      // version-jump detail right below (issue #17 follow-up, found live
+      // 2026-12-08). Falls back to available_since only for a cache entry
+      // read before the first refresh after upgrading to the version that
+      // added this field. The version jump itself (installed -> latest,
       // plus size) lives here too, replacing the old "Postponed for N
       // days" wording -- direct user feedback, 2026-08-12: that sentence
       // stated a policy, not a fact about this specific update, and
@@ -6515,9 +6592,9 @@ class UpdateManagerPanel extends HTMLElement {
         u.status === "waiting" ? "var(--primary-color)" : "var(--success-color)",
         ICON_UPDATE,
         tr.dialog_timeline_update_available,
-        absoluteWhen(tr, u.available_since, this._hass)
+        absoluteWhen(tr, u.version_available_since || u.available_since, this._hass)
       );
-      addDetail(step1, `${formatVersionJump(u.installed_version, u.latest_version, u.installed_version_real, u.latest_version_real)} [${size}]`);
+      addDetail(step1, `${formatVersionJump(u.installed_version_display, u.latest_version_display, u.installed_version_real, u.latest_version_real)} [${size}]`);
       // Moved here from each individual status branch below (skipped/
       // waiting/ready/postponed each used to carry their own copy).
       // Direct user feedback, 2026-11-02: this is about the version jump
@@ -7508,6 +7585,13 @@ class UpdateManagerPanel extends HTMLElement {
           live.problematic_count !== communityProblematicCount ||
           live.trusted_vote !== effectiveTrustedVote ||
           live.my_verdict !== communityMyVerdict ||
+          // Revising an already-problematic vote's own category/notes/link
+          // keeps every field above identical (same verdict, same counts,
+          // same list lengths) -- found by review, 2026-12-06: without this,
+          // that edit silently skipped the rebuild below, leaving the
+          // timeline's own "Your reason" line stuck on the pre-edit text
+          // until the dialog was closed and reopened.
+          JSON.stringify(live.my_reason || null) !== JSON.stringify(communityMyReason || null) ||
           !!live.identifiable !== communityIdentifiable;
         if (!changed) return;
         this._openDetailDialog(entityId, historyEntry, live);
@@ -7661,8 +7745,12 @@ class UpdateManagerPanel extends HTMLElement {
       // guaranteed to actually have anything, though (confirmed live,
       // 2026-08-01, and not just for HACS: HACS's own async_release_notes() returns None whenever
       // pending_restart is still true or the installed version isn't in its
-      // own published_tags, and Home Assistant Supervisor's own update
-      // entity doesn't support RELEASE_NOTES at all), so both paths below
+      // own published_tags; a Supervisor add-on's own update entity does
+      // support RELEASE_NOTES -- corrects an earlier claim right here that
+      // it supported neither this nor release_summary at all, no longer
+      // accurate, verified live 2026-12-08 -- but its own fetched notes can
+      // themselves be Supervisor's own "no changelog" placeholder sentence,
+      // see _isSupervisorNoChangelogPlaceholder's own comment), so both paths below
       // fall back to fetching GitHub's own release body directly
       // (_fetchGithubReleaseNotesFallback) whenever they'd otherwise show
       // nothing but the release_url link above. The `<hr>` + markdown block
@@ -7772,7 +7860,7 @@ class UpdateManagerPanel extends HTMLElement {
           let correctedUrl = null;
           if (!finalNotes) {
             ({ notes: finalNotes, correctedUrl } = await this._fetchGithubReleaseNotesFallback(
-              releaseUrl, u.installed_version, u.latest_version, entityId
+              releaseUrl, u.installed_version_display, u.latest_version_display, entityId
             ));
           }
           // Last resort, see _applyZigbeeOtaFallback's own comment --
@@ -7793,7 +7881,7 @@ class UpdateManagerPanel extends HTMLElement {
         });
       } else {
         const releaseSummary = state && state.attributes && state.attributes.release_summary;
-        if (releaseSummary) {
+        if (releaseSummary && !_isSupervisorNoChangelogPlaceholder(releaseSummary)) {
           appendReleaseNotesSection(releaseSummary);
         } else {
           // Same "skip the loader on a cache hit" fix as the
@@ -7809,7 +7897,7 @@ class UpdateManagerPanel extends HTMLElement {
           // handles Core's release cadence correctly on its own, so this no
           // longer needs to special-case Core down to a single version.
           this._fetchGithubReleaseNotesFallback(
-            releaseUrl, u.installed_version, u.latest_version, entityId
+            releaseUrl, u.installed_version_display, u.latest_version_display, entityId
           ).then(async ({ notes, correctedUrl }) => {
             // Last resort, see _applyZigbeeOtaFallback's own comment --
             // harmless no-op for anything that isn't a genuine match.
@@ -8060,7 +8148,7 @@ class UpdateManagerPanel extends HTMLElement {
         const content = document.createElement("div");
         content.className = "card-content dialog-history-card";
 
-        const versionText = formatVersionJump(entry.from_version, entry.to_version, entry.from_version_real, entry.to_version_real);
+        const versionText = formatVersionJump(entry.from_version_display || entry.from_version, entry.to_version_display || entry.to_version, entry.from_version_real, entry.to_version_real);
         const whenText = relativeTime(tr, entry.installed_at);
         const pill = entry.auto_installed
           ? this._buildTimerPill({ icon: ICON_AUTO_DOWNLOAD, title: installMethodText(tr, entry) })
@@ -8125,7 +8213,12 @@ class UpdateManagerPanel extends HTMLElement {
         // entirely, not shown as "unknown".
         expandWrap.appendChild(
           buildKeyValueRows([
-            [tr.dialog_timeline_update_available, entry.available_since ? absoluteWhen(tr, entry.available_since, this._hass) : null],
+            [
+              tr.dialog_timeline_update_available,
+              entry.version_available_since || entry.available_since
+                ? absoluteWhen(tr, entry.version_available_since || entry.available_since, this._hass)
+                : null,
+            ],
             [tr.group_ready, entry.announced_at ? absoluteWhen(tr, entry.announced_at, this._hass) : null],
             [tr.dialog_history_installed_at, absoluteWhen(tr, entry.installed_at, this._hass)],
             [tr.dialog_history_method_label, installMethodText(tr, entry)],
@@ -8273,7 +8366,10 @@ class UpdateManagerPanel extends HTMLElement {
           // entity -- see the pending-update section's own comment above
           // this same call.
           this._fetchGithubReleaseNotesFallback(
-            entry.release_url, entry.from_version, entry.to_version, entry.entity_id
+            entry.release_url,
+            entry.from_version_display || entry.from_version,
+            entry.to_version_display || entry.to_version,
+            entry.entity_id
           ).then(async ({ notes, correctedUrl }) => {
             // Core-only link override -- see _fetchCoreAnnouncement's own
             // comment. entry.to_version (the version this History entry
@@ -9574,39 +9670,18 @@ class UpdateManagerPanel extends HTMLElement {
           row.appendChild(span);
           infoGroup.appendChild(row);
         }
-        for (const line of plan.lines) {
-          infoGroup.appendChild(buildVerdictLineRow(line.icon, line.text, tr.dialog_community_verdict_disclaimer));
-          if (line.direction !== "problematic") continue;
-          // Your own reason (only when you voted problematic and gave one),
-          // right under the merged verdict line -- found by review,
-          // 2026-07-29, auditing the whole section for overlap/redundancy:
-          // it used to show up a second time, unattributed, in the generic
-          // reasons list below, reading as a confusing, seemingly-unrelated
-          // extra entry rather than detail on the vote already named above.
-          if (plan.myReason) infoGroup.appendChild(buildReasonItem(tr, plan.myReason));
-          // Every other problematic voter's own reason for this exact jump
-          // (your own, if any, is already handled just above), direct user
-          // feedback, 2026-07-29: a problematic vote's own reason was
-          // nowhere to be found in the interface. A reason from a
-          // configured trusted voter is marked as such (found by review,
-          // same audit): otherwise it read as an unattributed entry with no
-          // link back to the fact that a trusted voter is in the mix at all.
-          if (plan.reasons.length) {
-            const reasonsHeading = document.createElement("p");
-            reasonsHeading.className = "hint";
-            reasonsHeading.textContent = tr.community_problematic_reasons_heading;
-            infoGroup.appendChild(reasonsHeading);
-            for (const { reason, trusted } of plan.reasons) {
-              infoGroup.appendChild(buildReasonItem(tr, reason, { trusted }));
-            }
-            if (plan.hiddenCount > 0) {
-              const more = document.createElement("p");
-              more.className = "hint";
-              more.textContent = tr.community_problematic_reasons_more(plan.hiddenCount);
-              infoGroup.appendChild(more);
-            }
-          }
-        }
+        // Same icon+colon+merged-reason-list layout the timeline's own
+        // addCommunityDetail already uses, direct user feedback, 2026-12-06:
+        // this card used to build its own, separate, uncolored version of
+        // the exact same facts (a plain alert icon regardless of direction,
+        // your own reason as one block, then a second, separately-headed
+        // list of everyone else's), reading visibly messier right next to
+        // the timeline's already-cleaned-up one. Shares the actual loop too
+        // (renderCommunityVerdictLines), not just its addDetailWithIcon
+        // leaf call -- found by review, 2026-12-06: a first pass here only
+        // shared that one helper and left the ~25-line loop around it
+        // copy-pasted a second time.
+        renderCommunityVerdictLines(infoGroup, tr, plan, tr.dialog_community_verdict_disclaimer);
       };
 
       // Other jumps landing on this same destination version, if any,
@@ -9689,18 +9764,23 @@ class UpdateManagerPanel extends HTMLElement {
   //   with all five reasons, matching the real community-votes issue
   //   form's own full set.
   //
-  // A successful vote replaces `container`'s own contents with a plain
-  // confirmation line, not a toast alone -- direct user feedback,
+  // A successful vote used to replace `container`'s own contents with a
+  // plain confirmation line instead of a toast -- direct user feedback,
   // 2026-07-22: community-votes' own verdict count only updates once its
   // Action has actually processed the new issue, which can take a moment,
   // and re-fetching right after voting almost always still showed the
   // pre-vote count/"not yet rated" text, reading as if the vote hadn't
-  // registered at all. This is a deliberately optimistic, local
-  // confirmation of what was just submitted, not a claim about the real,
-  // external vote count (that still updates the normal way, next time this
-  // dialog is opened fresh). Every failure surfaces the backend's own
-  // specific reason via _showToast (not_linked/not_identifiable/
-  // vote_failed, see websocket_api.py's own _handle_vote) instead.
+  // registered at all. That staleness gap is now closed elsewhere though:
+  // onVoted (always called right before showConfirmed below, see both call
+  // sites) already updates the verdict/reason facts shown above this
+  // widget optimistically, so showConfirmed's own job shrinks to "confirm
+  // this one action", exactly what a toast is for -- direct user feedback,
+  // 2026-12-06, the frozen confirmation text read as inconsistent with the
+  // Nov-29 timeline cleanup, and silently left the just-used button/form in
+  // place with no visible change otherwise. Every failure still surfaces
+  // the backend's own specific reason via _showToast (not_linked/
+  // not_identifiable/vote_failed, see websocket_api.py's own _handle_vote)
+  // the same way it already did.
   //
   // `onVoted(verdict, reason)`, called the same optimistic way right
   // before showConfirmed: direct user feedback, 2026-07-27, found live --
@@ -9756,23 +9836,28 @@ class UpdateManagerPanel extends HTMLElement {
   // label is about revising your own existing report, not about this
   // particular opening action.
   _buildVoteControls(container, tr, entityId, version, allowHealthy, myVerdict, myReason, onVoted, actionsRow = null, viewEl = null, toggleLabelOverride = null) {
-    // reason (optional): rendered via buildReasonItem right under the
-    // confirmation text, the exact same block "Your own reason" shows once
-    // community-votes' own automation has processed the vote and it comes
-    // back through verdict_for_version -- shown here immediately instead,
-    // from the values just submitted, so a problematic vote's own
-    // category/notes/link don't just vanish into a bare "Thanks for your
-    // vote" until you close and reopen the dialog. Healthy has no such
-    // fields, so its own call site never passes one.
-    const showConfirmed = (text, reason) => {
+    // Toast for the one-off "it registered" feedback (see this method's own
+    // comment above for why that's now safe); container itself is rebuilt
+    // with a fresh _buildVoteControls call, not frozen into a confirmation
+    // line -- the just-submitted verdict/reason already live above this
+    // widget (onVoted, called right before this in both call sites below),
+    // so all that's left stale otherwise is the buttons themselves (e.g.
+    // "Mark as healthy" still sitting there right after you clicked it).
+    // Rebuilding lands on the exact same state a closed-and-reopened dialog
+    // would show, just without requiring the reopen. container.isConnected
+    // guards that rebuild (not the toast, always real regardless): found
+    // by review, 2026-12-06, the timeline's own onVoted (addReportControls)
+    // already triggers a full dialog rebuild (applyLiveVerdict) that detaches
+    // this exact container first, so rebuilding it here too was pure wasted
+    // work (a fresh form, selectors and listeners, immediately discarded)
+    // every single time a vote was cast from the timeline.
+    const showConfirmed = (text, verdict, reason = null) => {
+      this._showToast(text);
+      if (!container.isConnected) return;
       container.innerHTML = "";
-      const confirmed = document.createElement("p");
-      confirmed.className = "dialog-community-confirmed";
-      confirmed.textContent = text;
-      container.appendChild(confirmed);
-      if (reason) {
-        container.appendChild(buildReasonItem(tr, reason));
-      }
+      this._buildVoteControls(
+        container, tr, entityId, version, allowHealthy, verdict, reason, onVoted, actionsRow, viewEl, toggleLabelOverride
+      );
     };
 
     const formContainer = document.createElement("div");
@@ -9797,7 +9882,7 @@ class UpdateManagerPanel extends HTMLElement {
         _runProgressAction(healthyBtn, async () => {
           const result = await this._submitVote({ entity_id: entityId, version, verdict: "healthy" });
           onVoted?.("healthy", null);
-          showConfirmed(tr.community_vote_confirmed_healthy(result.updated, result.own_repo_healthy_vote));
+          showConfirmed(tr.community_vote_confirmed_healthy(result.updated, result.own_repo_healthy_vote), "healthy");
         })
       );
       (actionsRow || container).appendChild(healthyBtn);
@@ -9886,7 +9971,7 @@ class UpdateManagerPanel extends HTMLElement {
       (formData, result) => {
         onVoted?.("problematic", formData);
         const reasonLabel = tr[_VOTE_REASON_LABEL_KEYS[formData.reason_category]];
-        showConfirmed(tr.community_vote_confirmed_problematic(reasonLabel, result.updated), formData);
+        showConfirmed(tr.community_vote_confirmed_problematic(reasonLabel, result.updated), "problematic", formData);
       },
       null,
       () => toggleBtn.dispatchEvent(new Event("click"))
@@ -10054,7 +10139,7 @@ class UpdateManagerPanel extends HTMLElement {
     info.appendChild(nameEl);
     const jumpEl = document.createElement("div");
     jumpEl.className = "dialog-header-identity";
-    jumpEl.textContent = formatVersionJump(entry.from_version, entry.to_version, entry.from_version_real, entry.to_version_real);
+    jumpEl.textContent = formatVersionJump(entry.from_version_display || entry.from_version, entry.to_version_display || entry.to_version, entry.from_version_real, entry.to_version_real);
     info.appendChild(jumpEl);
     header.appendChild(info);
     body.appendChild(header);
@@ -11101,9 +11186,11 @@ class UpdateManagerPanel extends HTMLElement {
            own padding too. */
         padding: var(--ha-space-1, 4px) var(--ha-space-4, 16px) var(--ha-space-2, 8px);
       }
-      /* Each button fills half the row (flex: 1), icon-only, no visible
-         label -- a real label on each made these too big; see
-         _renderVoteNudgeCandidate's own comment for why icon-only instead.
+      /* Each button fills half the row (flex: 1). A real count label
+         stays at the normal --ha-space-1 icon/label gap (the default
+         below); only the true icon-only case (zero votes on that side,
+         see _renderVoteNudgeCandidate's own comment) zeroes it, via the
+         vote-nudge-icon-only class those buttons get instead.
          --ha-space-1: 0 specifically neutralizes ha-button's own real
          source (verified against @home-assistant/webawesome's
          button.styles.js): slot[name="start"]::slotted(*) always adds
@@ -11119,6 +11206,9 @@ class UpdateManagerPanel extends HTMLElement {
       .vote-nudge-actions ha-progress-button,
       .vote-nudge-actions ha-button {
         flex: 1;
+      }
+      .vote-nudge-actions ha-progress-button.vote-nudge-icon-only,
+      .vote-nudge-actions ha-button.vote-nudge-icon-only {
         --ha-space-1: 0px;
       }
       /* Its own full-width row under .vote-nudge-actions, not one of its
@@ -11267,6 +11357,38 @@ class UpdateManagerPanel extends HTMLElement {
          other-jump row all ran together as one dense block with no visual
          cue that "other jumps" starts a new, separate list. */
       .dialog-community-info > .hint { margin-top: var(--ha-space-2, 8px); }
+      /* .step-detail's own margin-top (4px, meant for the timeline's own
+         plain block stacking, no flex gap of its own) would otherwise add
+         on top of infoGroup's own 4px flex gap between addDetailWithIcon's
+         rows (doubling the gap to 8px) and before the first one too (a
+         flex item's margin is never collapsed away) -- zeroed here so
+         infoGroup's own single gap is the only spacing in play, same as
+         every other row already in this same flex column. */
+      .dialog-community-info > .step-detail { margin-top: 0; }
+      /* The verdict sentence is this section's own headline fact, not a
+         secondary detail the way every other .step-detail is in the
+         timeline (there, it always sits under that step's own bold title,
+         correctly subordinate to it) -- direct user feedback, 2026-12-06,
+         from a real screenshot: it read as no more important than "Other
+         jumps to this version" right below it, barely bigger than that
+         .hint text. Back to this page's own normal 14px/primary-color line
+         (matching what the .dialog-community-verdict-line it replaced
+         already had), scoped to just the sentence's own span, not the
+         whole .step-detail-icon-content wrapper around it -- the reason
+         list/"N more" hint nested inside that wrapper stay exactly as
+         secondary as the timeline's own copy. */
+      .dialog-community-info .step-detail-icon-content > span {
+        font-size: var(--ha-font-size-m, 14px);
+        color: var(--primary-text-color);
+      }
+      /* Same 18px the "Other jumps" rows right below (still plain
+         .dialog-community-verdict-line ones) already use -- left at the
+         timeline's own smaller 16px here, this line's icon would read as
+         less prominent than a less important fact's own icon right under
+         it, backwards from the text-size fix just above. */
+      .dialog-community-info > .step-detail-icon > ha-svg-icon {
+        --mdc-icon-size: 18px;
+      }
       /* :not([hidden]), same reasoning as .dialog-community-section above
          (found live there 2026-07-22, same bug independently found here via
          a screenshot 2026-07-29): a bare class selector ties the UA's own
@@ -11294,29 +11416,39 @@ class UpdateManagerPanel extends HTMLElement {
       .community-reason-item > .hint { margin-left: 26px; margin-top: var(--ha-space-1, 4px); }
       /* The category label itself (e.g. "Breaking change") -- found by
          review, 2026-08-19: .dialog-community-verdict-line has no font-size/
-         color of its own (its two other real uses, the primary verdict
-         sentence in _buildCommunitySection/addCommunityDetail, are each
-         their own section's own main content, correctly full-weight), so
-         here, nested one level down inside a reason item, it silently
-         inherited the surrounding dialog's own full-size/primary-color
-         text -- reading as heavier than the .hint notes/link directly
-         below it, almost as heavy as a timeline step's own title.
+         color of its own, so here, nested one level down inside a reason
+         item, it silently inherited the surrounding dialog's own full-size/
+         primary-color text -- reading as heavier than the .hint notes/link
+         directly below it, almost as heavy as a timeline step's own title.
          Scoped to .community-reason-item specifically, not the bare class,
-         so the two primary-content uses above are untouched. */
+         so this stays untouched. The primary verdict sentence in
+         _buildCommunitySection/addCommunityDetail moved off this class
+         entirely, 2026-12-06 (see addDetailWithIcon below instead). */
       .community-reason-item .dialog-community-verdict-line {
         font-size: var(--ha-font-size-s, 13px); color: var(--secondary-text-color);
       }
-      /* The timeline's own list of several reasons (buildReasonList), a
-         real <ul>, native bullet markers instead of a repeated alert icon
-         per line (see that function's own comment, direct user feedback,
-         2026-11-29). Lives inside .step-detail-icon-content (its own flex
-         column, see that class), so it already lines up under the
-         sentence text and inherits .step-detail's own font-size/color,
-         no margin/size/color of its own needed here, only the bullet's
-         own left padding and spacing between several reasons. */
-      .step-content .community-reason-list { margin: 0; padding-left: var(--ha-space-5, 20px); }
-      .step-content .community-reason-list li:not(:first-child) { margin-top: var(--ha-space-2, 8px); }
-      .step-content .community-reason-list li > .hint { margin-top: var(--ha-space-1, 4px); }
+      /* buildReasonList's own several-reasons list, a real <ul>, native
+         bullet markers instead of a repeated alert icon per line (see that
+         function's own comment, direct user feedback, 2026-11-29). Keyed
+         off .step-detail-icon-content, not off .step-content/.dialog-
+         community-info (found by review, 2026-12-06: addDetailWithIcon's
+         own return value is always a .step-detail-icon-content wrapper
+         regardless of which ancestor called it, the real constant here,
+         so a third caller never needs a third duplicated selector branch)
+         -- it already lines up under the sentence text and inherits
+         .step-detail's own font-size/color, no margin/size/color of its
+         own needed here, only the bullet's own left padding and spacing
+         between several reasons. */
+      .step-detail-icon-content .community-reason-list {
+        margin: 0;
+        padding-left: var(--ha-space-5, 20px);
+      }
+      .step-detail-icon-content .community-reason-list li:not(:first-child) {
+        margin-top: var(--ha-space-2, 8px);
+      }
+      .step-detail-icon-content .community-reason-list li > .hint {
+        margin-top: var(--ha-space-1, 4px);
+      }
       .dialog-vote { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ha-space-2, 8px); }
       .dialog-vote > div { width: 100%; }
       /* :not(:first-child), not an unconditional margin-top -- found live,

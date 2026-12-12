@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from copy import deepcopy
+from datetime import date, datetime, timedelta
 import logging
 import math
 from typing import Any
@@ -27,12 +28,14 @@ class PlanningEngine:
         self.store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._plans: dict[str, dict[str, Any]] = {}
         self._last_saved_at: str | None = None
+        self._publication = None
 
     async def async_load(self) -> None:
         data = await self.store.async_load() or {}
         plans = data.get("plans") if isinstance(data, dict) else {}
         self._plans = dict(plans) if isinstance(plans, dict) else {}
         self._last_saved_at = data.get("last_saved_at") if isinstance(data, dict) else None
+        self._publication = None
         # Planning is an advisory feature and must never block integration startup.
         try:
             await self.async_capture_upcoming()
@@ -53,6 +56,7 @@ class PlanningEngine:
             return False
         self._plans[tomorrow] = snapshot
         self._trim()
+        self._publication = None
         self._last_saved_at = datetime.now().astimezone().isoformat()
         await self.store.async_save({"plans": self._plans, "last_saved_at": self._last_saved_at})
         self.event_bus.publish(
@@ -147,11 +151,15 @@ class PlanningEngine:
         }
 
         finance = self.core.finance.summary() or {}
-        import_tariff = self._num(finance.get("import_tariff"))
-        export_tariff = self._num(finance.get("export_tariff"))
-        expected_import_cost = expected_import * import_tariff
-        expected_export_credit = expected_export * export_tariff
-        expected_solar_saving = min(expected_consumption, expected_solar) * import_tariff
+        from .finance_evidence import fixed_projection_rates, projected_value
+
+        import_tariff, export_tariff = fixed_projection_rates(finance)
+        expected_import_cost = projected_value(
+            expected_import if forecast_availability["expected_grid_import_kwh"] else None, import_tariff)
+        expected_export_credit = projected_value(
+            expected_export if forecast_availability["expected_grid_export_kwh"] else None, export_tariff)
+        expected_solar_saving = projected_value(
+            min(expected_consumption, expected_solar) if solar_available and home_available else None, import_tariff)
 
         energy_flow = self._energy_flow_snapshot()
         flows = energy_flow.get("flows") if isinstance(energy_flow.get("flows"), dict) else {}
@@ -173,9 +181,9 @@ class PlanningEngine:
             "expected_grid_import_kwh": round(expected_import, 3),
             "expected_grid_export_kwh": round(expected_export, 3),
             "expected_battery_soc_start_percent": round(soc, 1),
-            "expected_import_cost": round(expected_import_cost, 2),
-            "expected_export_credit": round(expected_export_credit, 2),
-            "expected_solar_saving": round(expected_solar_saving, 2),
+            "expected_import_cost": round(expected_import_cost, 2) if expected_import_cost is not None else None,
+            "expected_export_credit": round(expected_export_credit, 2) if expected_export_credit is not None else None,
+            "expected_solar_saving": round(expected_solar_saving, 2) if expected_solar_saving is not None else None,
             "confidence_percent": round(max(0.0, min(100.0, confidence)), 1),
             "weather_summary": str(weather),
             "currency": str(finance.get("currency") or "CHF"),
@@ -483,13 +491,16 @@ class PlanningEngine:
         into Home Assistant state attributes because Recorder caps attributes
         at 16 KiB.
         """
+        return self._summary_for_day(datetime.now().astimezone().date())
+
+    def _summary_for_day(self, local_day: date) -> dict[str, Any]:
         rows = self._completed_results()
         learning = self._learning_summary(rows)
         return {
             "status": "Ready" if self._plans else "Collecting",
             "stored_plan_count": len(self._plans),
             "last_saved_at": self._last_saved_at,
-            "next_plan_date": (datetime.now().astimezone().date() + timedelta(days=1)).isoformat(),
+            "next_plan_date": (local_day + timedelta(days=1)).isoformat(),
             "plans": [self._plans[k] for k in sorted(self._plans, reverse=True)[:14]],
             "results": rows,
             "learning": learning,
@@ -497,14 +508,30 @@ class PlanningEngine:
             "recorder_safe": False,
         }
 
-    def recorder_summary(self) -> dict[str, Any]:
+    def publication_summary(self) -> dict[str, Any]:
+        """Reuse a detached snapshot until a Planning publication input changes."""
+        from .period_authority import trusted_data_epoch
+
+        evidence = self.core.history.completed_comparison_measurements()
+        # Historical Analytics replaces this list, and finalized plan records are
+        # inserted rather than edited. Equal evidence across refreshes can reuse
+        # the result. The period policy and HA timezone may change on reload.
+        local_day = datetime.now().astimezone().date()
+        scope = (local_day, self.hass.config.time_zone, trusted_data_epoch(), evidence)
+        if self._publication is not None and self._publication[0] == scope:
+            return self._publication[1]
+        snapshot = deepcopy(self.recorder_summary(local_day=local_day))
+        self._publication = scope, snapshot
+        return snapshot
+
+    def recorder_summary(self, *, local_day: date | None = None) -> dict[str, Any]:
         """Return a compact HA-entity payload that stays below Recorder's limit.
 
         The dashboard only needs recent result rows plus the learning summary.
         Full historical planning data remains available internally via
         :meth:`summary` and in the PlanningEngine store.
         """
-        full = self.summary()
+        full = self.summary() if local_day is None else self._summary_for_day(local_day)
         learning = dict(full.get("learning") or {})
         # Keep the latest lesson and compact evidence, but avoid duplicating a
         # month of nested plans/results in Home Assistant state attributes.

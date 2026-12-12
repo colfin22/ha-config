@@ -221,7 +221,7 @@ class CctvCard extends HTMLElement {
     if (this._config.quality_by_size) {
       // big pane = full stream, small panes = the camera's sub stream (if it has one)
       camCfg.live_provider = 'go2rtc';
-      camCfg.go2rtc = { stream: big || !cam.sub ? cam.frigate : cam.sub };
+      camCfg.go2rtc = { stream: big || !cam.sub ? cam.frigate : cam.sub, modes: ['webrtc'] };
     }
     const live = this._helpers.createCardElement({ type: 'custom:advanced-camera-card', cameras: [camCfg], menu: { style: 'none' }, status_bar: { style: 'none' }, live: { controls: { builtin: false, next_previous: { style: 'none' }, thumbnails: { mode: 'none' }, timeline: { mode: 'none' } }, draggable: false, zoomable: false }, view: { default: 'live' }, dimensions: { aspect_ratio: '16:9' }, performance: { features: { card_loading_indicator: false } } });
     live.classList.add('live');

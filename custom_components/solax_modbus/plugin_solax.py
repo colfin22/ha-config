@@ -26,8 +26,10 @@ from custom_components.solax_modbus.const import (
     BUTTONREPEAT_POST,
     CONF_READ_EPS,
     CONF_READ_PM,
+    CONF_READ_VPP,
     DEFAULT_READ_EPS,
     DEFAULT_READ_PM,
+    DEFAULT_READ_VPP,
     REG_HOLDING,
     REG_INPUT,
     REGISTER_S16,
@@ -140,6 +142,9 @@ MPPT8 = 0x400000
 MPPT10 = 0x800000
 ALL_MPPT_GROUP = MPPT3 | MPPT4 | MPPT5 | MPPT6 | MPPT8 | MPPT10
 
+VPP = 0x1000000  # remote control registers, including auto-repeat logic
+ALL_VPP_GROUP = VPP
+
 ALLDEFAULT = 0  # should be equivalent to AC | HYBRID | GEN2 | GEN3 | GEN4 | GEN5 | X1 | X3
 
 # ============================================================================
@@ -160,10 +165,13 @@ def _validation_cache(datadict: dict[str, Any], key: str) -> dict[str, Any]:
     return scoped
 
 
+_PM_OVERFLOW_LIMS = {REGISTER_U32: 0xFFFFF000, REGISTER_U16: 0xFFFC}
+
+
 def validate_register_data(descr: Any, value: Any, datadict: dict[str, Any]) -> Any:
     """Validate register values for corruption.
 
-    - PM U32 sensors: detect 0xFFFFFF00 overflow pattern and use last known value.
+    - PM U16/U32 sensors: detect overflow pattern and either set unknown or use last known value.
     - battery_capacity: treat zero SoC as invalid and use last known value.
     """
     pm_last_known_values = _validation_cache(datadict, "pm_last_known_values")
@@ -186,21 +194,21 @@ def validate_register_data(descr: Any, value: Any, datadict: dict[str, Any]) -> 
         if soc_value is not None and soc_value > 0:
             soc_last_known_values[descr.key] = value
 
-    # PM U32 sensors only (filter by key prefix)
-    if descr.key.startswith("pm_") and descr.register_data_type == REGISTER_U32:
+    # PM unsigned sensors only (filter by key prefix)
+    if descr.key.startswith("pm_") and descr.register_data_type in _PM_OVERFLOW_LIMS:
         # Handle None from core errors
         if value is None:
             last_value = pm_last_known_values.get(descr.key, 0)
             _LOGGER.warning("PM sensor %s received None -> using last: %sW", descr.key, last_value)
             return last_value
 
-        # Handle U32 overflow pattern
-        if value >= 0xFFFFFF00:
+        # Handle overflow pattern
+        if value >= _PM_OVERFLOW_LIMS.get(descr.register_data_type):
             last_value = pm_last_known_values.get(descr.key)
             if last_value is None:
-                _LOGGER.debug("PM U32 overflow %s: 0x%08X -> no previously known value. Setting to 0.", descr.key, value)
-                return 0
-            _LOGGER.debug("PM U32 overflow %s: 0x%08X -> keeping last value: %s", descr.key, value, last_value)
+                _LOGGER.debug("PM unsigned overflow %s: 0x%08X -> no previously known value.", descr.key, value)
+                return None
+            _LOGGER.debug("PM unsigned overflow %s: 0x%08X -> keeping last value: %s", descr.key, value, last_value)
             return last_value
 
         # Store valid values for future use
@@ -363,6 +371,12 @@ class SolaXModbusTimeEntityDescription(BaseModbusTimeEntityDescription):
 
 # ====================================== Computed value functions  =================================================
 
+AUTOREPEAT_VPP_LOCAL_OUTPUTS = [
+    "remotecontrol_current_pushmode_power",
+    "remotecontrol_current_pv_power_limit",
+    "remotecontrol_current_inverter_power",
+]
+
 
 DIRECT_VPP_PARAMETER_MODES: dict[str, tuple[int, ...]] = {
     "remote_control_target_set_type_direct": (1, 2, 3, 4, 5, 6, 7),
@@ -377,9 +391,11 @@ DIRECT_VPP_PARAMETER_MODES: dict[str, tuple[int, ...]] = {
     "power_control_mode_target_set_type_direct": (8, 9),
     "remotecontrol_pv_power_limit_direct": (8, 9),
     "remotecontrol_push_mode_power_8_9_direct": (8, 9),
-    "remotecontrol_duration_8_direct": (8,),
+    "remotecontrol_timeout_8_direct": (8,),
+    "remotecontrol_next_motion_8_direct": (8,),
     "remotecontrol_target_soc_9_direct": (9,),
-    "remotecontrol_timeout_8_9_direct": (8, 9),
+    "remotecontrol_timeout_9_direct": (9,),
+    "remotecontrol_next_motion_9_direct": (9,),
 }
 
 
@@ -430,14 +446,24 @@ def build_direct_vpp_command(mode: int, data: dict[str, Any], *, allow_defaults:
         except (TypeError, ValueError, OverflowError) as ex:
             raise HomeAssistantError(f"Invalid direct VPP parameter '{description.name}': {parameter!r}") from ex
 
-    if mode in (8, 9):
+    if mode == 8:
         return 0xA0, [
             (REGISTER_U16, mode),
             (REGISTER_U16, value("power_control_mode_target_set_type_direct")),
             (REGISTER_U32, value("remotecontrol_pv_power_limit_direct")),
             (REGISTER_S32, value("remotecontrol_push_mode_power_8_9_direct")),
-            (REGISTER_U16, value("remotecontrol_duration_8_direct" if mode == 8 else "remotecontrol_target_soc_9_direct")),
-            (REGISTER_U16, value("remotecontrol_timeout_8_9_direct")),
+            (REGISTER_U16, value("remotecontrol_timeout_8_direct")),
+            (REGISTER_U16, value("remotecontrol_next_motion_8_direct")),
+        ]
+    if mode == 9:
+        return 0xA0, [
+            (REGISTER_U16, mode),
+            (REGISTER_U16, value("power_control_mode_target_set_type_direct")),
+            (REGISTER_U32, value("remotecontrol_pv_power_limit_direct")),
+            (REGISTER_S32, value("remotecontrol_push_mode_power_8_9_direct")),
+            (REGISTER_U16, value("remotecontrol_target_soc_9_direct")),
+            (REGISTER_U16, value("remotecontrol_timeout_9_direct")),
+            (REGISTER_U16, value("remotecontrol_next_motion_9_direct")),
         ]
 
     payload = [
@@ -533,6 +559,7 @@ def autorepeat_function_remotecontrol_recompute(initval: int, descr: Any, datadi
 
     # terminate expiring loop by disabling remotecontrol
     if initval == BUTTONREPEAT_POST:
+        datadict["remotecontrol_current_inverter_power"] = None
         return {"action": WRITE_MULTI_MODBUS, "data": [("remotecontrol_power_control", "Disabled")]}
 
     # Get control parameters
@@ -642,18 +669,24 @@ def autorepeat_function_remotecontrol_recompute(initval: int, descr: Any, datadi
 
     elif power_control == "Enabled No Discharge":
         # Hold battery level by preventing discharge
-        if battery_capacity < 98 and pv_power + grid_balance > 0:
-            # If the grid balance including PV would result in an export,
-            # and the battery is not fully charnged, then try to charge the
-            # battery with the excess to minimise any export.
-            ap_target = pv_power + grid_balance
+        if battery_capacity < 98:
+            if pv_power + grid_balance > 0:
+                # If the grid balance including PV would result in an export,
+                # and the battery is not fully charnged, then try to charge the
+                # battery with the excess to minimise any export. We do this by
+                # only covering the grid balance through the inverter port.
+                ap_target = 0 + grid_balance
+            else:
+                # Otherwise there is insufficient power to cover everything, so
+                # limit to just transferring the PV power through the inverter.
+                ap_target = 0 - pv_power
         else:
             # When the battery is fully charged (allowing a tolerance to prevent
-            # older inverters shutting down PV), or there is insufficient PV to
-            # cover the grid balance, then we push only the PV power through to
-            # the grid connected port. We add a little headroom so that PV output
-            # can grow after e.g. clouds. This will also trickle discharge the
-            # battery, keeping the SoC close to 98%.
+            # older inverters shutting down PV), then we push only the PV power
+            # through to the grid connected port. We add a little headroom so that
+            # PV output can grow after e.g. clouds. This will also trickle discharge
+            # the battery, keeping the SoC close to 98% preventing older inverters
+            # from shutting down.
             ap_target = 0 - pv_power - 150
         power_control = "Enabled Power Control"
 
@@ -853,8 +886,12 @@ def autorepeat_function_remotecontrol_recompute(initval: int, descr: Any, datadi
     ]
 
     if power_control == "Disabled":
+        datadict["remotecontrol_current_inverter_power"] = None
+        _LOGGER.info("Stopping mode 1 loop by disabling mode 1")
         autorepeat_stop(datadict, "remotecontrol_trigger")
-
+        return {"action": WRITE_MULTI_MODBUS, "data": res}
+    # Save current control values to allow PM total power calculation
+    datadict["remotecontrol_current_inverter_power"] = ap_target
     _LOGGER.debug("Evaluated remotecontrol_trigger: corrected/clamped values: %s", res)
     return {"action": WRITE_MULTI_MODBUS, "data": res}
 
@@ -934,7 +971,6 @@ def autorepeat_function_powercontrolmode8_recompute(initval: int, descr: Any, da
     pushmode_power = datadict.get("remotecontrol_push_mode_power_8_9", 0)
     target_soc = datadict.get("remotecontrol_target_soc_8_9", 95)
     min_discharge_soc = max(datadict.get("remotecontrol_minimum_soc_8_9", 10), datadict.get("selfuse_discharge_min_soc", 10))
-    # rc_duration = datadict.get("remotecontrol_duration", 20)
     import_limit = datadict.get("remotecontrol_import_limit", 20000)
     measured_power = datadict.get("measured_power") or 0
     battery_capacity = datadict.get("battery_capacity") or 0
@@ -1156,6 +1192,11 @@ def autorepeat_function_powercontrolmode8_recompute(initval: int, descr: Any, da
             selected_charge,
         )
     elif power_control == "Enabled Feedin Priority":
+        # Attempts to push all PV to the home/grid.
+        # If PV is insufficient to cover house load, battery will discharge to make up the difference.
+        # If PV is greater than the combined house load and export limit, PV will be curtailed and the
+        # battery will still not be charged. Try "Export-First Battery Limit" to allow battery to charge
+        # with excess beyond export limit.
         pvlimit = setpvlimit
         # Determine currently requested charge rate to allow filtering
         cur_push = (-battery_charge) if (cur_push := datadict.get("remotecontrol_current_pushmode_power", None)) is None else cur_push
@@ -1212,51 +1253,60 @@ def autorepeat_function_powercontrolmode8_recompute(initval: int, descr: Any, da
         # Split PV surplus into (a) battery charging up to charge rate limit (b) grid export if any excess
         # In deficit (house load > PV), prevent battery discharge, making up difference by importing from grid
 
-        # Export limit no readscale:
-        export_limit = datadict.get("export_control_user_limit", 30000)
-
         # SOC bounds
         max_charge_soc = datadict.get("battery_charge_upper_soc", 100)
 
         # Local copies
+        pushmode_bias = pushmode_power  # Use requested push power as a bias for the battery charge rate (e.g. to allow trickle charge)
         pvlimit = setpvlimit
         pushmode_power = 0  # +ve = discharge, -ve = charge
 
+        # Determine currently requested charge rate to allow filtering
+        cur_push = (-battery_charge) if (cur_push := datadict.get("remotecontrol_current_pushmode_power", None)) is None else cur_push
         # Debug inputs
         _LOGGER.debug(
-            "[Mode8 No-Discharge] inputs pv=%sW hl=%sW hl_alt=%sW (using hl_alt) generator=%sW soc=%s%% max_soc=%s%% pvlimit=%sW",
+            "[Mode8 No-Discharge] inputs pv=%sW hl=%sW hl_alt=%sW (using hl_alt) generator=%sW soc=%s%% max_soc=%s%% last_push=%sW battery_charge=%sW",
             pv,
             houseload,
             houseload_alt,
             generator_power,
             battery_capacity,
             max_charge_soc,
-            pvlimit,
+            cur_push,
+            battery_charge,
         )
 
-        # Surplus path: charge battery (within BMS and user cap), exporting any excess.
-        net_balance = pv + grid_balance
-        if net_balance >= 0:
-            surplus = net_balance
-
-            # Battery gets surplus PV up to BMS limit
+        # Current error between grid target, the actual measured grid power, and any power we are
+        # currently requesting from the battery.
+        # We set a grid target of 0 to try and encourage PV to go to the battery by default. If we
+        # get a negative balance, we can charge the battery up to that amount. Otherwise we must
+        # clamp discharge to 0 to hold the battery SoC.
+        # If the measured grid power is positive it means we can try to chanrge the battery more
+        # if within BMS limit. Alternatively if grid power is negative and we are currently charging
+        # the battery we can try to reduce the charge rate to reduce import.
+        # If after reducing requested charge to zero we are still importing, keep the battery
+        # clamped to zero to prevent any discharge.
+        # Any surplus beyond charging the battery at max rate will end up going to the grid up to
+        # the user export limit, beyond which the inverter will curtail PV automatically. A user
+        # set PV limit can also still be applied.
+        grid_target = 0
+        power_balance = grid_target - measured_power + cur_push
+        if power_balance < 0:
+            # Either surplus export we can use to charge the battery, or we are currently
+            # charging the battery too much and need to reduce it.
+            surplus = -power_balance
+            # Request all surplus charge the battery if possible based on current SoC
             desired_charge, max_charge, bms_cap_w, pct_cap_w = autorepeat_bms_charge(datadict, battery_capacity, max_charge_soc, surplus)
-            pushmode_power = -desired_charge
-
-            # If there is any left over, it goes to the grid
-            surplus_export = max(0, surplus - desired_charge)
-            export_within_cap = min(export_limit, surplus_export)
-            if surplus_export > export_limit:
-                # Unless we've exceeded the export limit, in which case limit the PV too
-                pvlimit = pv - (surplus_export - export_limit)
-                surplus_export = export_limit
+            # Setpoint filter to slow down changes to battery
+            selected_charge = autorepeat_setpoint_filter(-cur_push, desired_charge, filter_steps)
+            pushmode_power = min(-selected_charge, 0)
+            # If there is any left over, it will go to the grid.
 
             _LOGGER.debug(
-                "[Mode8 No-Discharge] charge-first: surplus=%sW within_bms=%sW surplus_export=%sW within_cap=%sW pvlimit=%sW bms_cap≈%sW pct_cap=%sW -> charge=%sW",
+                "[Mode8 No-Discharge] charge-first: surplus=%sW within_bms=%sW surplus_export=%sW pvlimit=%sW bms_cap≈%sW pct_cap=%sW -> charge=%sW",
                 surplus,
                 max_charge,
-                surplus_export,
-                export_within_cap,
+                max(0, surplus - selected_charge),
                 pvlimit,
                 bms_cap_w,
                 pct_cap_w,
@@ -1264,15 +1314,20 @@ def autorepeat_function_powercontrolmode8_recompute(initval: int, descr: Any, da
             )
 
         else:
-            # Deficit path: hold battery SoC
-            deficit = 0 - net_balance
-
+            # Deficit. Hold battery SoC, using grid import instead.
+            deficit = power_balance
             pushmode_power = 0
-            _LOGGER.debug("[Mode8 No-Discharge] deficit: deficit=%sW hold-soc=%s%% chosen_push=%sW", deficit, battery_capacity, pushmode_power)
+
+            _LOGGER.debug("[Mode8 No-Discharge] deficit: deficit=%sW hold-soc=%s%% -> push=0W", deficit, battery_capacity)
+
+        # Apply the user bias. This is a fixed constant so is applied after the target is calculated.
+        pushmode_power = pushmode_power + pushmode_bias
 
         # Final debug and state
         net_flow = min(pvlimit, pv) + grid_balance + pushmode_power
-        _LOGGER.debug("[Mode8 No-Discharge] result: push=%sW pvlimit=%sW net_flow=%sW (>0 export, <0 import)", pushmode_power, pvlimit, net_flow)
+        _LOGGER.debug(
+            "[Mode8 No-Discharge] estimated result: push=%sW pvlimit=%sW net_flow=%sW (>0 export, <0 import)", pushmode_power, pvlimit, net_flow
+        )
 
     elif power_control == "Export-First Battery Limit":
         # --- Export-First Battery Limit (Mode 8 custom) ---
@@ -1397,15 +1452,14 @@ def autorepeat_function_powercontrolmode8_recompute(initval: int, descr: Any, da
     elif power_control == "Enabled Grid Control":
         # --- Enabled Grid Control (Mode 8 custom) ---
         # Controller goals:
-        # The aim is the balance house load, pv and battery push to achieve a constant power
-        # at the grid connection. PV will not be curtailed.
-        # 1) If PV - house load ≥ required export (export surplus), charge battery with excess PV if
+        # The aim is to achieve a constant power at the grid connection. PV will not be curtailed.
+        # 1) If measured export ≥ required export (export surplus), charge battery with excess PV if
         #    possible. Export will be higher than target if excess PV.
-        # 2) If PV - house load < required export (export deficit), discharge battery to make up deficit
+        # 2) If measured export < required export (export deficit), discharge battery to make up deficit
         #    if possible, otherwise let export reduce. Swap to import if house load exceeds local sources.
-        # 3) If house load ≥ required import (import deficit), use PV or battery to make up deficit where
+        # 3) If measured import ≥ required import (import deficit), use PV or battery to make up deficit where
         #    possible. Import will be higher than target if insufficient local sources.
-        # 4) If house load < required import (import surplus), charge battery with surplus from grid. If
+        # 4) If measured import < required import (import surplus), charge battery with surplus from grid. If
         #    there is PV, that will also charge battery. If battery cannot be charged import will drop
         #    and may switch to export if excess PV.
 
@@ -1436,11 +1490,10 @@ def autorepeat_function_powercontrolmode8_recompute(initval: int, descr: Any, da
             battery_charge,
         )
 
-        # Current balance between house load, grid target and PV generation. Negative means
-        # excess energy available to charge the battery, positive means we need to discharge
-        # the battery to zero the balance.
-        export_deadband_w = int(datadict.get("export_feedback_deadband_w", 50) or 50)
-        power_balance = export_deadband_w + grid_target - pv - grid_balance
+        # Current error between grid target, the actual measured grid power, and any power we are
+        # currently requesting from the battery. Negative means we are are not charging the battery
+        # enough, positive meas we need to discharge it more to achieve balance.
+        power_balance = grid_target - measured_power + cur_push
         if power_balance <= 0:
             # Surplus, charge the battery where possible
             surplus = -power_balance
@@ -1514,10 +1567,6 @@ def autorepeat_function_powercontrolmode8_recompute(initval: int, descr: Any, da
             "remotecontrol_push_mode_power_8_9",
             pushmode_power,
         ),
-        # (
-        #    "remotecontrol_duration",
-        #    rc_duration,
-        # ),
         (
             "remotecontrol_timeout",
             rc_timeout,
@@ -1575,12 +1624,7 @@ def value_function_remotecontrol_autorepeat_remaining(initval: int, descr: Any, 
     return max(mode_1to7, mode_8to9)
 
 
-def value_function_remotecontrol_current_pushmode_power(initval: int, descr: Any, datadict: dict[str, Any]) -> Any:
-    # do not convert to int(); None is a valid value and is returned if VPP is inactive
-    return datadict.get(descr.key, 0)
-
-
-def value_function_remotecontrol_current_pv_power_limit(initval: int, descr: Any, datadict: dict[str, Any]) -> Any:
+def value_function_remotecontrol_current_power(initval: int, descr: Any, datadict: dict[str, Any]) -> Any:
     # do not convert to int(); None is a valid value and is returned if VPP is inactive
     return datadict.get(descr.key, 0)
 
@@ -1819,8 +1863,8 @@ def value_function_pm_total_house_load(initval: int, descr: Any, datadict: dict[
     physics_method = pv_power - grid_power - battery_power
 
     # Apply delta correction during remote control if delta is reasonable (< 25%)
-    rc_active = datadict.get("remotecontrol_active_power", 0)
-    correction_ready = all(key in datadict for key in ("pm_total_pv_power", "pm_battery_power_charge", "remotecontrol_active_power"))
+    rc_active = datadict.get("remotecontrol_autorepeat_remaining", 0)
+    correction_ready = all(key in datadict for key in ("pm_total_pv_power", "pm_battery_power_charge", "remotecontrol_autorepeat_remaining"))
     if correction_ready and rc_active != 0 and inverter_method != 0:
         delta = physics_method - inverter_method
 
@@ -2109,10 +2153,11 @@ BUTTON_TYPES: Sequence["SolaxModbusButtonEntityDescription"] = [
         value_function=value_function_sync_rtc,
     ),
     SolaxModbusButtonEntityDescription(
-        name="Remotecontrol Trigger (mode 1-7)",
+        name="Trigger (Mode 1)",
         key="remotecontrol_trigger",
+        device_group="vpp",
         register=0x7C,
-        allowedtypes=AC | HYBRID | GEN4 | GEN5,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | VPP,
         write_method=WRITE_MULTI_MODBUS,
         icon="mdi:battery-clock",
         value_function=autorepeat_function_remotecontrol_recompute,
@@ -2140,10 +2185,11 @@ BUTTON_TYPES: Sequence["SolaxModbusButtonEntityDescription"] = [
         autorepeat_cadence=("measured_power", "pv_power_total", "inverter_power", "pm_total_inverter_power"),
     ),
     SolaxModbusButtonEntityDescription(
-        name="PowerControlMode Trigger (mode 8/9)",
+        name="Trigger (Mode 8)",
         key="powercontrolmode8_trigger",
+        device_group="vpp",
         register=0xA0,
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         write_method=WRITE_MULTI_MODBUS,
         icon="mdi:battery-clock",
         value_function=autorepeat_function_powercontrolmode8_recompute,
@@ -2337,6 +2383,7 @@ MAX_CURRENTS: list[tuple[str, int | float]] = [
     ("H3BD", 60),  # Gen5 X3 Ultra D
     ("H3BF", 60),  # Gen5 X3 Ultra F
     ("H3BG", 60),  # Gen5 X3 Ultra G
+    ("H3BH", 50),  # Gen5 X3 Ultra GLV
     ("10K", 50),  # Gen6 X3-Pro-G4
     ("8021", 160),  # X3-Aelio #1555: 160 A = 80 A x 2 battery ports
     ### All known Inverters added
@@ -2480,6 +2527,8 @@ MAX_EXPORT: list[tuple[str, int | float]] = [
     ("H3BG20", 20000),  # Gen5 X3 Ultra G
     ("H3BG25", 25000),  # Gen5 X3 Ultra G
     ("H3BG30", 30000),  # Gen5 X3 Ultra G
+    ("H3BH10", 10000),  # Gen5 X3 Ultra GLV
+    ("H3BH15", 15000),  # Gen5 X3 Ultra GLV
     ("10K04", 4000),  # Gen6 X3-Pro-G4
     ("10K05", 5000),  # Gen6 X3-Pro-G4
     ("10K06", 6000),  # Gen6 X3-Pro-G4
@@ -2507,12 +2556,13 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
     #
     ###
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Active Power (mode 1)",
+        name="Active Power (Mode 1)",
         key="remotecontrol_active_power",
-        allowedtypes=AC | HYBRID | GEN4 | GEN5,
+        device_group="vpp",
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | VPP,
         native_min_value=-30000,
         native_max_value=30000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         initvalue=0,
@@ -2523,13 +2573,14 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Reactive Power (mode 1)",
+        name="Reactive Power (Mode 1)",
         key="remotecontrol_reactive_power",
+        device_group="vpp",
         register_data_type=REGISTER_S32,
-        allowedtypes=AC | HYBRID | GEN4 | GEN5,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | VPP,
         native_min_value=-4000,
         native_max_value=4000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfReactivePower.VOLT_AMPERE_REACTIVE,
         device_class=NumberDeviceClass.REACTIVE_POWER,
         initvalue=0,
@@ -2538,10 +2589,11 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Duration (mode 1-8)",
+        name="Command Duration (Mode 1)",  # Must be set to > poll interval and < safety timeout.
         key="remotecontrol_duration",
+        device_group="vpp",
         register_data_type=REGISTER_U16,
-        allowedtypes=AC | HYBRID | GEN4 | GEN5,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | VPP,
         icon="mdi:home-clock",
         initvalue=20,  # seconds
         native_min_value=0,
@@ -2553,10 +2605,11 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Autorepeat Duration (mode 1-9)",
+        name="Total Run Time (Mode 1/8)",
         key="remotecontrol_autorepeat_duration",
+        device_group="vpp",
         register_data_type=REGISTER_U16,
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         icon="mdi:home-clock",
         initvalue=0,  # seconds -
         native_min_value=0,
@@ -2568,12 +2621,13 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Import Limit (mode 1-9)",
+        name="Import Limit (Mode 1/8)",
         key="remotecontrol_import_limit",
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        device_group="vpp",
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         # Local mains-connection limit: use the data type's maximum, not the inverter rating.
         native_min_value=0,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         initvalue=20000,
@@ -2583,12 +2637,13 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol PV Power Limit (mode 8/9)",
+        name="PV Power Limit (Mode 8)",
         key="remotecontrol_pv_power_limit",
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        device_group="vpp",
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         native_min_value=0,
         native_max_value=30000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         initvalue=30000,
@@ -2598,12 +2653,13 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Push Mode Power (mode 8/9)",
+        name="Push Power (Mode 8)",
         key="remotecontrol_push_mode_power_8_9",
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        device_group="vpp",
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         native_min_value=-30000,
         native_max_value=30000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         initvalue=0,
@@ -2613,9 +2669,10 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Battery Charge Limit (mode 8/9)",
+        name="Battery Charge Limit (Mode 8)",
         key="export_first_battery_charge_limit_8_9",
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        device_group="vpp",
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         native_min_value=0,
         native_max_value=100,
         native_step=1,
@@ -2627,9 +2684,10 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Target SOC (mode 8/9)",
+        name="Target SOC (Mode 8)",
         key="remotecontrol_target_soc_8_9",
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        device_group="vpp",
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         native_min_value=10,
         native_max_value=100,
         native_step=1,
@@ -2642,9 +2700,10 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Minimum SOC (mode 8/9)",
+        name="Minimum SOC (Mode 8)",
         key="remotecontrol_minimum_soc_8_9",
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        device_group="vpp",
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         native_min_value=10,
         native_max_value=100,
         native_step=1,
@@ -2657,9 +2716,10 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Filter Smoothing Factor (mode 8/9)",
+        name="Filter Smoothing Factor (Mode 8)",
         key="remotecontrol_smoothing_factor",
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        device_group="vpp",
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         native_min_value=1,
         native_max_value=10,
         native_step=1,
@@ -2670,9 +2730,10 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Timeout (mode 1-9)",
+        name="Safety Timeout (Mode 1/8)",
         key="remotecontrol_timeout",
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        device_group="vpp",
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         native_min_value=0,
         native_max_value=28800,
         native_step=1,
@@ -2704,7 +2765,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         native_max_value=60000,
         entity_category=EntityCategory.DIAGNOSTIC,
         initvalue=15000,
-        native_step=200,
+        native_step=1,
         entity_registry_enabled_default=False,
         write_method=WRITE_DATA_LOCAL,
     ),
@@ -2858,7 +2919,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=0,
         native_max_value=8000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=AC | HYBRID | GEN4,
@@ -2871,7 +2932,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=0,
         native_max_value=2500,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=AC | HYBRID | GEN | GEN2 | GEN3,
@@ -2885,7 +2946,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=0,
         native_max_value=6000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | X1,
@@ -2900,7 +2961,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         native_min_value=0,
         native_max_value=6000,
         scale=10,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | X3,
@@ -3039,7 +3100,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=0,
         native_max_value=8000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=AC | HYBRID | GEN4,
@@ -3075,7 +3136,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=-6000,
         native_max_value=6000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=AC | HYBRID | GEN3,
@@ -3088,7 +3149,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=-5000,
         native_max_value=5000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=HYBRID | GEN2,
@@ -3253,7 +3314,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=0,
         native_max_value=15000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=HYBRID | GEN4 | GEN5,
@@ -3266,7 +3327,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=0,
         native_max_value=15000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=HYBRID | GEN4 | GEN5 | X1,
@@ -3279,7 +3340,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=0,
         native_max_value=15000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         scale=0.1,
@@ -3293,7 +3354,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=0,
         native_max_value=15000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=HYBRID | GEN4 | GEN5,
@@ -3306,7 +3367,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=0,
         native_max_value=15000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=HYBRID | GEN4 | GEN5 | X1,
@@ -3319,7 +3380,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=0,
         native_max_value=15000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         scale=0.1,
@@ -3333,7 +3394,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=0,
         native_max_value=15000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=HYBRID | GEN6,
@@ -3345,7 +3406,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=0,
         native_max_value=7500,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=HYBRID | GEN4 | GEN5 | GEN6 | X1,
@@ -3357,7 +3418,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=0,
         native_max_value=15000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=HYBRID | GEN4 | GEN5 | GEN6 | X3,
@@ -3447,7 +3508,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         active_when={"generator_control": ("Dry Contact",)},
         native_min_value=0,
         native_max_value=60000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         initvalue=0,
@@ -3461,60 +3522,64 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
     #
     #####
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Active Power (mode 1; direct)",
+        name="Active Power (Mode 1)",
         key="remotecontrol_active_power_direct",
         register_data_type=REGISTER_S32,
         fmt="i",
+        device_group="vpp_direct",
         register=0x7E,
         native_min_value=-30000,
         native_max_value=30000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         initvalue=0,
         # min_exceptions_minus=MAX_EXPORT,  # negative
         write_method=WRITE_DATA_LOCAL,
         async_write_function=async_write_direct_vpp,
-        allowedtypes=AC | HYBRID | GEN4 | GEN5,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | VPP,
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Reactive Power (mode 1; direct)",
+        name="Reactive Power (Mode 1)",
         key="remotecontrol_reactive_power_direct",
         register_data_type=REGISTER_S32,
         fmt="i",
+        device_group="vpp_direct",
         register=0x80,
         native_min_value=-4000,
         native_max_value=4000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfReactivePower.VOLT_AMPERE_REACTIVE,
         device_class=NumberDeviceClass.REACTIVE_POWER,
         initvalue=0,
         write_method=WRITE_DATA_LOCAL,
         async_write_function=async_write_direct_vpp,
-        allowedtypes=AC | HYBRID | GEN4 | GEN5,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | VPP,
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Duration (mode 1; direct)",
+        name="Duration (Mode 1)",
         key="remotecontrol_duration_direct",
         register_data_type=REGISTER_U16,
         fmt="i",
+        device_group="vpp_direct",
         register=0x82,
         icon="mdi:home-clock",
         initvalue=60,  # seconds
         native_min_value=0,
         native_max_value=28800,
-        native_step=60,
+        native_step=1,
         native_unit_of_measurement=UnitOfTime.SECONDS,
         write_method=WRITE_DATA_LOCAL,
         async_write_function=async_write_direct_vpp,
-        allowedtypes=AC | HYBRID | GEN4 | GEN5,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | VPP,
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Target SOC (mode 3; direct)",
+        name="Target SOC (Mode 3)",
         key="remotecontrol_target_soc_direct",
+        device_group="vpp_direct",
         register=0x83,
         register_data_type=REGISTER_U16,
         fmt="i",
@@ -3524,133 +3589,141 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         native_unit_of_measurement=PERCENTAGE,
         write_method=WRITE_DATA_LOCAL,
         async_write_function=async_write_direct_vpp,
-        allowedtypes=AC | HYBRID | GEN4 | GEN5,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | VPP,
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Target Energy (mode 2; direct)",
+        name="Target Energy (Mode 2)",
         key="remotecontrol_target_energy_direct",
         register_data_type=REGISTER_U32,
         fmt="i",
+        device_group="vpp_direct",
         register=0x84,
         native_min_value=0,
         native_max_value=30000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfEnergy.WATT_HOUR,
         device_class=NumberDeviceClass.ENERGY,
         initvalue=0,
         write_method=WRITE_DATA_LOCAL,
         async_write_function=async_write_direct_vpp,
-        allowedtypes=AC | HYBRID | GEN4 | GEN5,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | VPP,
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Charge/Discharge Power (mode 2/3; direct)",
+        name="Charge/Discharge Power (Mode 2/3)",
         key="remotecontrol_charge_discharge_power_direct",
         register_data_type=REGISTER_S32,
         fmt="i",
+        device_group="vpp_direct",
         register=0x86,
         native_min_value=-30000,
         native_max_value=30000,
         max_exceptions=MAX_EXPORT,  # rated power, e.g. X3-Aelio 60 kW, instead of a fixed 30 kW
         min_exceptions_minus=MAX_EXPORT,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         initvalue=0,
         write_method=WRITE_DATA_LOCAL,
         async_write_function=async_write_direct_vpp,
-        allowedtypes=AC | HYBRID | GEN4 | GEN5,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | VPP,
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol TimeOut (mode 1-7; direct)",
+        name="Timeout (Mode 1-7)",
         key="remotecontrol_timeout_direct",
         register_data_type=REGISTER_U16,
         fmt="i",
+        device_group="vpp_direct",
         register=0x88,
         icon="mdi:home-clock",
         initvalue=0,  # seconds -
         native_min_value=0,
         native_max_value=28800,
-        native_step=60,
+        native_step=1,
         native_unit_of_measurement=UnitOfTime.SECONDS,
         write_method=WRITE_DATA_LOCAL,
         async_write_function=async_write_direct_vpp,
-        allowedtypes=AC | HYBRID | GEN4 | GEN5,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | VPP,
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Push Mode Power (mode 4; direct)",
+        name="Push Mode Power (Mode 4)",
         key="remotecontrol_push_mode_power_direct",
         register_data_type=REGISTER_S32,
         fmt="i",
+        device_group="vpp_direct",
         register=0x89,
         native_min_value=-30000,
         native_max_value=30000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         initvalue=0,
         write_method=WRITE_DATA_LOCAL,
         async_write_function=async_write_direct_vpp,
-        allowedtypes=AC | HYBRID | GEN4 | GEN5,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | VPP,
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol PV Power Limit (mode 8/9, direct)",
+        name="PV Power Limit (Mode 8/9)",
         key="remotecontrol_pv_power_limit_direct",
         register_data_type=REGISTER_U32,
         fmt="i",
+        device_group="vpp_direct",
         register=0xA2,
         native_min_value=0,
         native_max_value=30000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         initvalue=15000,
         write_method=WRITE_DATA_LOCAL,
         async_write_function=async_write_direct_vpp,
-        allowedtypes=HYBRID | GEN4,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | VPP,
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Push Mode Power (mode 8/9; direct)",
+        name="Push Power (Mode 8/9)",
         key="remotecontrol_push_mode_power_8_9_direct",
         register_data_type=REGISTER_S32,
         fmt="i",
+        device_group="vpp_direct",
         register=0xA4,
         native_min_value=-30000,
         native_max_value=30000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         initvalue=0,
         write_method=WRITE_DATA_LOCAL,
         async_write_function=async_write_direct_vpp,
-        allowedtypes=HYBRID | GEN4,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | VPP,
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Duration (mode 8; direct)",
-        key="remotecontrol_duration_8_direct",
+        name="Timeout (Mode 8)",
+        key="remotecontrol_timeout_8_direct",
         register_data_type=REGISTER_U16,
         fmt="i",
+        device_group="vpp_direct",
         register=0xA6,
         icon="mdi:home-clock",
         initvalue=00,  # seconds
         native_min_value=0,
         native_max_value=28800,
-        native_step=60,
+        native_step=1,
         native_unit_of_measurement=UnitOfTime.SECONDS,
         write_method=WRITE_DATA_LOCAL,
         async_write_function=async_write_direct_vpp,
-        allowedtypes=HYBRID | GEN4,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | VPP,
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol Target SOC (mode 9; direct)",
+        name="Target SOC (Mode 9)",
         key="remotecontrol_target_soc_9_direct",
+        device_group="vpp_direct",
         register=0xA6,
         register_data_type=REGISTER_U16,
         fmt="i",
@@ -3661,24 +3734,25 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         native_unit_of_measurement=PERCENTAGE,
         write_method=WRITE_DATA_LOCAL,
         async_write_function=async_write_direct_vpp,
-        allowedtypes=HYBRID | GEN4,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | VPP,
         suggested_display_precision=0,
     ),
     SolaxModbusNumberEntityDescription(
-        name="Remotecontrol TimeOut (mode 8/9; direct)",
-        key="remotecontrol_timeout_8_9_direct",
+        name="Timeout (Mode 9)",
+        key="remotecontrol_timeout_9_direct",
         register_data_type=REGISTER_U16,
         fmt="i",
+        device_group="vpp_direct",
         register=0xA7,
         icon="mdi:home-clock",
         initvalue=0,  # seconds -
         native_min_value=0,
         native_max_value=28800,
-        native_step=60,
+        native_step=1,
         native_unit_of_measurement=UnitOfTime.SECONDS,
         write_method=WRITE_DATA_LOCAL,
         async_write_function=async_write_direct_vpp,
-        allowedtypes=HYBRID | GEN4,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | VPP,
         suggested_display_precision=0,
     ),
     #####
@@ -3693,7 +3767,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=0,
         native_max_value=30000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=MIC | GEN2 | X1,
@@ -3721,7 +3795,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=0,
         native_max_value=30000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=MIC | GEN4,
@@ -3733,7 +3807,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=0,
         native_max_value=30000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=MIC | GEN3,
@@ -3745,7 +3819,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=0,
         native_max_value=30000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=MIC | GEN2 | X3,
@@ -3757,7 +3831,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=0,
         native_max_value=30000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=MIC | GEN2 | X3,
@@ -3802,7 +3876,7 @@ NUMBER_TYPES: Sequence["SolaxModbusNumberEntityDescription"] = [
         fmt="i",
         native_min_value=0,
         native_max_value=30000,
-        native_step=100,
+        native_step=1,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=NumberDeviceClass.POWER,
         allowedtypes=MIC | GEN4,
@@ -4097,8 +4171,9 @@ SELECT_TYPES: Sequence["SolaxModbusSelectEntityDescription"] = [
     #
     ###
     SolaxModbusSelectEntityDescription(
-        name="Remotecontrol Power Control (mode 1)",
+        name="Power Control Mode (Mode 1)",
         key="remotecontrol_power_control",
+        device_group="vpp",
         register_data_type=REGISTER_U16,
         write_method=WRITE_DATA_LOCAL,
         option_dict={
@@ -4112,26 +4187,28 @@ SELECT_TYPES: Sequence["SolaxModbusSelectEntityDescription"] = [
             # 2: "Enabled Quantity Control",
             # 3: "Enabled SOC Target Control",
         },
-        allowedtypes=AC | HYBRID | GEN4 | GEN5,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | VPP,
         initvalue=0,  # Disabled
         icon="mdi:transmission-tower",
     ),
     SolaxModbusSelectEntityDescription(
-        name="Remotecontrol Set Type (mode 1-9)",
+        name="Set Type (Mode 1/8)",
         key="remotecontrol_set_type",
+        device_group="vpp",
         register_data_type=REGISTER_U16,
         write_method=WRITE_DATA_LOCAL,
         option_dict={
             1: "Set",
             2: "Update",
         },
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         initvalue=1,  # Set
         icon="mdi:transmission-tower",
     ),
     SolaxModbusSelectEntityDescription(
-        name="Remotecontrol Power Control Mode (mode 8/9)",
+        name="Power Control Mode (Mode 8)",
         key="remotecontrol_power_control_mode",
+        device_group="vpp",
         register_data_type=REGISTER_U16,
         write_method=WRITE_DATA_LOCAL,
         option_dict={
@@ -4145,21 +4222,22 @@ SELECT_TYPES: Sequence["SolaxModbusSelectEntityDescription"] = [
             86: "Enabled Feedin Priority",
             # 9:  "Mode 9 - PV and BAT control - Target SOC",
         },
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         initvalue=0,  # Disabled
         icon="mdi:transmission-tower",
     ),
     SolaxModbusSelectEntityDescription(
-        name="Remotecontrol Timeout Next Motion (mode 1-9)",
+        name="Next Motion (Mode 8)",
         key="remotecontrol_timeout_next_motion",
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        device_group="vpp",
+        register_data_type=REGISTER_U16,
+        write_method=WRITE_DATA_LOCAL,
         option_dict={
             0xA0: "VPP Off",
             0xA1: "default choice",
         },
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         initvalue=0xA1,
-        register_data_type=REGISTER_U16,
-        write_method=WRITE_DATA_LOCAL,
     ),
     SolaxModbusSelectEntityDescription(
         name="External House Load Source",
@@ -4480,8 +4558,9 @@ SELECT_TYPES: Sequence["SolaxModbusSelectEntityDescription"] = [
     #
     #####
     SolaxModbusSelectEntityDescription(
-        name="Modbus Power Control (direct)",
+        name="Control Mode (Mode 1-7)",
         key="modbus_power_control_direct",
+        device_group="vpp_direct",
         register=0x7C,
         write_method=WRITE_MULTI_MODBUS,
         async_write_function=async_write_direct_vpp,
@@ -4490,20 +4569,19 @@ SELECT_TYPES: Sequence["SolaxModbusSelectEntityDescription"] = [
             1: "Enable Power Control Mode",
             2: "Enable Electric Quantity Target Control Mode",
             3: "Enable SOC Target Control Mode",
-            4: "Push Power-Positive/Negative Mode",
-            5: "Push Power – Zero Mode",
+            4: "Push Power - Positive/Negative Mode",
+            5: "Push Power - Zero Mode",
             6: "Self-Consume - Charge/Discharge Mode",
             7: "Self-Consume - Charge Only Mode",
-            8: "Individual Setting - Duration Mode",
-            9: "Individual Setting - Target SOC Mode",
         },
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         initvalue=0,  # Disabled
         icon="mdi:transmission-tower",
     ),
     SolaxModbusSelectEntityDescription(
-        name="RemoteControl Target Set Type (mode 1-7; direct)",
+        name="Target Set Type (Mode 1-7)",
         key="remote_control_target_set_type_direct",
+        device_group="vpp_direct",
         register=0x7D,
         write_method=WRITE_DATA_LOCAL,
         async_write_function=async_write_direct_vpp,
@@ -4511,13 +4589,14 @@ SELECT_TYPES: Sequence["SolaxModbusSelectEntityDescription"] = [
             1: "Set",
             2: "Update",
         },
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         initvalue=1,  # Set
         icon="mdi:transmission-tower",
     ),
     SolaxModbusSelectEntityDescription(
-        name="RemoteControl Power Control Mode (mode 8/9; direct)",
+        name="Control Mode (Mode 8/9)",
         key="remote_control_power_control_mode_direct",
+        device_group="vpp_direct",
         register=0xA0,
         write_method=WRITE_MULTI_MODBUS,
         async_write_function=async_write_direct_vpp,
@@ -4526,13 +4605,14 @@ SELECT_TYPES: Sequence["SolaxModbusSelectEntityDescription"] = [
             8: "Individual Setting - Duration Mode",
             9: "Individual Setting - Target SOC Mode",
         },
-        allowedtypes=HYBRID | GEN4,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         initvalue=0,  # Disabled
         icon="mdi:transmission-tower",
     ),
     SolaxModbusSelectEntityDescription(
-        name="Power Control Mode Target Set Type (mode 8/9; direct)",
+        name="Target Set Type (Mode 8/9)",
         key="power_control_mode_target_set_type_direct",
+        device_group="vpp_direct",
         register=0xA1,
         write_method=WRITE_DATA_LOCAL,
         async_write_function=async_write_direct_vpp,
@@ -4540,9 +4620,38 @@ SELECT_TYPES: Sequence["SolaxModbusSelectEntityDescription"] = [
             1: "Set",
             2: "Update",
         },
-        allowedtypes=HYBRID | GEN4,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         initvalue=1,  # Set
         icon="mdi:transmission-tower",
+    ),
+    SolaxModbusSelectEntityDescription(
+        name="Next Motion (Mode 8)",
+        key="remotecontrol_next_motion_8_direct",
+        device_group="vpp_direct",
+        register=0xA7,
+        write_method=WRITE_DATA_LOCAL,
+        async_write_function=async_write_direct_vpp,
+        option_dict={
+            0xA0: "VPP Off",
+            0xA1: "Mode 6",
+        },
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
+        initvalue=0xA1,
+        register_data_type=REGISTER_U16,
+    ),
+    SolaxModbusSelectEntityDescription(
+        name="Next Motion (Mode 9)",
+        key="remotecontrol_next_motion_9_direct",
+        device_group="vpp_direct",
+        register=0xA8,
+        write_method=WRITE_DATA_LOCAL,
+        async_write_function=async_write_direct_vpp,
+        option_dict={
+            0xA0: "VPP Off",
+            0xA1: "Mode 6",
+        },
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
+        initvalue=0xA1,
     ),
     #####
     #
@@ -6479,84 +6588,89 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         allowedtypes=AC | HYBRID | GEN5,
     ),
     # V001.00 added VPP readback registers at 0x01A0+. Most fields are
-    # mode-dependent, so only expose the stable mode plus mode 8/9 targets.
+    # mode-dependent, so only expose the stable mode plus mode 8 targets.
     SolaXModbusSensorEntityDescription(
-        name="Remotecontrol Readback Mode",
+        name="Readback (Mode 8) - Current Mode",
         key="remotecontrol_readback_mode",
+        device_group="vpp",
         register=0x1A0,
         register_type=REG_HOLDING,
         scale={
             0: "Disabled",
-            1: "Power Control Mode",
-            2: "Electric Quantity Target Control Mode",
-            3: "SOC Target Control Mode",
-            4: "Push Power - Positive/Negative Mode",
+            1: "Enabled Power Control",
+            2: "Enabled Quantity Control",
+            3: "Enabled SOC Target Control",
+            4: "Push Power - P/N Mode",
             5: "Push Power - Zero Mode",
-            6: "Self-Consume - Charge/Discharge Mode",
-            7: "Self-Consume - Charge Only Mode",
-            8: "PV and BAT Individual Setting - Duration Mode",
-            9: "PV and BAT Individual Setting - Target SOC Mode",
+            6: "Self Consume - C/D Mode",
+            7: "Self Consume - Charge Only Mode",
+            8: "Individual Setting - Duration Mode",
+            9: "Individual Setting - Target SOC Mode",
         },
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         modbus_min=100,
         entity_registry_enabled_default=False,
         entity_category=EntityCategory.DIAGNOSTIC,
         icon="mdi:transmission-tower",
     ),
     SolaXModbusSensorEntityDescription(
-        name="Remotecontrol Mode 8 PV Power Limit Readback",
+        name="Readback (Mode 8) - PV Power Limit",
         key="remotecontrol_mode8_pv_power_limit_readback",
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=SensorDeviceClass.POWER,
         state_class=SensorStateClass.MEASUREMENT,
+        device_group="vpp",
         register=0x1A2,
         register_type=REG_HOLDING,
         register_data_type=REGISTER_U32,
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         modbus_min=100,
         entity_registry_enabled_default=False,
         entity_category=EntityCategory.DIAGNOSTIC,
         icon="mdi:solar-power-variant",
     ),
     SolaXModbusSensorEntityDescription(
-        name="Remotecontrol Mode 8 Battery Power Target Readback",
+        name="Readback (Mode 8) - Battery Power Target",
         key="remotecontrol_mode8_battery_power_target_readback",
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=SensorDeviceClass.POWER,
         state_class=SensorStateClass.MEASUREMENT,
+        device_group="vpp",
         register=0x1A4,
         register_type=REG_HOLDING,
         register_data_type=REGISTER_S32,
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         modbus_min=100,
         entity_registry_enabled_default=False,
         entity_category=EntityCategory.DIAGNOSTIC,
         icon="mdi:battery-sync",
     ),
     SolaXModbusSensorEntityDescription(
-        name="Remotecontrol Mode 8 Timeout Readback",
+        name="Readback (Mode 8) - Timeout",
         key="remotecontrol_mode8_timeout_readback",
         native_unit_of_measurement=UnitOfTime.SECONDS,
         device_class=SensorDeviceClass.DURATION,
         state_class=SensorStateClass.MEASUREMENT,
+        device_group="vpp",
         register=0x1A6,
         register_type=REG_HOLDING,
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         modbus_min=100,
         entity_registry_enabled_default=False,
         entity_category=EntityCategory.DIAGNOSTIC,
         icon="mdi:timer",
     ),
     SolaXModbusSensorEntityDescription(
-        name="Remotecontrol Mode 8 Next Motion Readback",
+        name="Readback (Mode 8) - Next Motion",
         key="remotecontrol_mode8_next_motion_readback",
+        device_group="vpp",
         register=0x1A7,
         register_type=REG_HOLDING,
         scale={
             0xA0: "Exit current VPP mode and switch to user work mode",
             0xA1: "Exit current VPP mode and switch to VPP mode 6",
         },
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         modbus_min=100,
         entity_registry_enabled_default=False,
         entity_category=EntityCategory.DIAGNOSTIC,
@@ -9820,7 +9934,7 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         device_group="pm",
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
         depends_on=["pm_total_inverter_power", "measured_power", "parallel_setting"],
-        optional_depends_on=["pm_total_pv_power", "pm_battery_power_charge", "remotecontrol_active_power"],
+        optional_depends_on=["pm_total_pv_power", "pm_battery_power_charge", "remotecontrol_autorepeat_remaining"],
         icon="mdi:home-lightning-bolt",
     ),
     SolaXModbusSensorEntityDescription(
@@ -10074,7 +10188,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register_type=REG_INPUT,
         register_data_type=REGISTER_S16,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I2 Active Power L2",
@@ -10086,7 +10199,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register_type=REG_INPUT,
         register_data_type=REGISTER_S16,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I2 Active Power L3",
@@ -10098,7 +10210,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register_type=REG_INPUT,
         register_data_type=REGISTER_S16,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I2 Reactive or Apparent Power L1",
@@ -10110,7 +10221,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register_type=REG_INPUT,
         register_data_type=REGISTER_S16,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I2 Reactive or Apparent Power L2",
@@ -10122,7 +10232,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register_type=REG_INPUT,
         register_data_type=REGISTER_S16,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I2 Reactive or Apparent Power L3",
@@ -10134,7 +10243,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register_type=REG_INPUT,
         register_data_type=REGISTER_S16,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I2 Inverter Current L1",
@@ -10148,7 +10256,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         scale=0.1,
         rounding=1,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I2 Inverter Current L2",
@@ -10162,7 +10269,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         scale=0.1,
         rounding=1,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I2 Inverter Current L3",
@@ -10176,7 +10282,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         scale=0.1,
         rounding=1,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I2 PV Power 1",
@@ -10188,7 +10293,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register=0x20D,
         register_type=REG_INPUT,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
         icon="mdi:solar-power-variant",
     ),
     SolaXModbusSensorEntityDescription(
@@ -10201,7 +10305,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register=0x20E,
         register_type=REG_INPUT,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
         icon="mdi:solar-power-variant",
     ),
     SolaXModbusSensorEntityDescription(
@@ -10216,7 +10319,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         scale=0.1,
         rounding=1,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
         icon="mdi:solar-power-variant",
     ),
     SolaXModbusSensorEntityDescription(
@@ -10231,7 +10333,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         scale=0.1,
         rounding=1,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
         icon="mdi:solar-power-variant",
     ),
     SolaXModbusSensorEntityDescription(
@@ -10245,7 +10346,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         scale=0.1,
         rounding=1,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
         icon="mdi:current-dc",
     ),
     SolaXModbusSensorEntityDescription(
@@ -10259,7 +10359,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         scale=0.1,
         rounding=1,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
         icon="mdi:current-dc",
     ),
     SolaXModbusSensorEntityDescription(
@@ -10273,7 +10372,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register_type=REG_INPUT,
         register_data_type=REGISTER_S16,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
         icon="mdi:battery-charging",
     ),
     SolaXModbusSensorEntityDescription(
@@ -10286,7 +10384,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         scale=0.1,
         register_type=REG_INPUT,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I2 Battery Current Charge",
@@ -10299,7 +10396,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register_type=REG_INPUT,
         register_data_type=REGISTER_S16,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
         icon="mdi:current-dc",
     ),
     SolaXModbusSensorEntityDescription(
@@ -10310,7 +10406,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register=0x219,
         register_type=REG_INPUT,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     # PM I3 Inverter
     SolaXModbusSensorEntityDescription(
@@ -10323,7 +10418,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register_type=REG_INPUT,
         register_data_type=REGISTER_S16,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I3 Active Power L2",
@@ -10335,7 +10429,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register_type=REG_INPUT,
         register_data_type=REGISTER_S16,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I3 Active Power L3",
@@ -10347,7 +10440,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register_type=REG_INPUT,
         register_data_type=REGISTER_S16,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I3 Reactive or Apparent Power L1",
@@ -10359,7 +10451,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register_type=REG_INPUT,
         register_data_type=REGISTER_S16,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I3 Reactive or Apparent Power L2",
@@ -10371,7 +10462,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register_type=REG_INPUT,
         register_data_type=REGISTER_S16,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I3 Reactive or Apparent Power L3",
@@ -10383,7 +10473,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register_type=REG_INPUT,
         register_data_type=REGISTER_S16,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I3 Inverter Current L1",
@@ -10397,7 +10486,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         scale=0.1,
         rounding=1,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I3 Inverter Current L2",
@@ -10411,7 +10499,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         scale=0.1,
         rounding=1,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I3 Inverter Current L3",
@@ -10425,7 +10512,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         scale=0.1,
         rounding=1,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I3 PV Power 1",
@@ -10437,7 +10523,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register=0x227,
         register_type=REG_INPUT,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
         icon="mdi:solar-power-variant",
     ),
     SolaXModbusSensorEntityDescription(
@@ -10450,7 +10535,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register=0x228,
         register_type=REG_INPUT,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
         icon="mdi:solar-power-variant",
     ),
     SolaXModbusSensorEntityDescription(
@@ -10465,7 +10549,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         scale=0.1,
         rounding=1,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
         icon="mdi:solar-power-variant",
     ),
     SolaXModbusSensorEntityDescription(
@@ -10480,7 +10563,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         scale=0.1,
         rounding=1,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
         icon="mdi:solar-power-variant",
     ),
     SolaXModbusSensorEntityDescription(
@@ -10494,7 +10576,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         scale=0.1,
         rounding=1,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
         icon="mdi:current-dc",
     ),
     SolaXModbusSensorEntityDescription(
@@ -10508,7 +10589,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         scale=0.1,
         rounding=1,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
         icon="mdi:current-dc",
     ),
     SolaXModbusSensorEntityDescription(
@@ -10522,7 +10602,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register_type=REG_INPUT,
         register_data_type=REGISTER_S16,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
         icon="mdi:battery-charging",
     ),
     SolaXModbusSensorEntityDescription(
@@ -10535,7 +10614,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         scale=0.1,
         register_type=REG_INPUT,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     SolaXModbusSensorEntityDescription(
         name="I3 Battery Current Charge",
@@ -10548,7 +10626,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register_type=REG_INPUT,
         register_data_type=REGISTER_S16,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
         icon="mdi:current-dc",
     ),
     SolaXModbusSensorEntityDescription(
@@ -10559,7 +10636,6 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         register=0x233,
         register_type=REG_INPUT,
         allowedtypes=AC | HYBRID | GEN3 | GEN4 | GEN5 | GEN6 | PM,
-        modbus_max=99,
     ),
     #####
     #
@@ -10637,6 +10713,7 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         depends_on=["meter_1_export_today"],
         optional_depends_on=["generator_control", "meter_2_export_today"],
         icon="mdi:home-export-outline",
+        suggested_display_precision=1,
     ),
     SolaXModbusSensorEntityDescription(
         name="Grid Import Today",
@@ -10649,6 +10726,7 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         depends_on=["meter_1_import_today"],
         optional_depends_on=["generator_control", "meter_2_import_today"],
         icon="mdi:home-import-outline",
+        suggested_display_precision=1,
     ),
     SolaXModbusSensorEntityDescription(
         name="Grid Export Total",
@@ -10685,6 +10763,7 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         depends_on=["meter_1_export_today"],
         optional_depends_on=["generator_control", "meter_2_export_today"],
         icon="mdi:home-export-outline",
+        suggested_display_precision=1,
     ),
     SolaXModbusSensorEntityDescription(
         name="Generator Import Today",
@@ -10697,6 +10776,7 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         depends_on=["meter_1_import_today"],
         optional_depends_on=["generator_control", "meter_2_import_today"],
         icon="mdi:home-import-outline",
+        suggested_display_precision=1,
     ),
     SolaXModbusSensorEntityDescription(
         name="Generator Export Total",
@@ -10784,61 +10864,76 @@ SENSOR_TYPES_MAIN: list[SolaXModbusSensorEntityDescription] = [
         icon="mdi:home-lightning-bolt",
     ),
     SolaXModbusSensorEntityDescription(
-        name="House Load Alt",
+        name="House Load and Loss",
         key="house_load_alt",
         value_function=value_function_house_load_alt,
         native_unit_of_measurement=UnitOfPower.WATT,
         device_class=SensorDeviceClass.POWER,
         state_class=SensorStateClass.MEASUREMENT,
-        allowedtypes=AC | HYBRID,
-        entity_registry_enabled_default=False,
+        allowedtypes=AC | HYBRID | VPP,
         depends_on=[
             "pv_power_total",
             "battery_power_charge",
             "measured_power",
         ],
+        device_group="vpp",
         external_override="external_house_load",
         optional_depends_on=["generator_power"],
         icon="mdi:home-lightning-bolt",
     ),
     SolaXModbusSensorEntityDescription(
-        name="Remotecontrol Autorepeat Remaining",
+        name="Run Time Remaining (Mode 1/8)",
         key="remotecontrol_autorepeat_remaining",
         native_unit_of_measurement=UnitOfTime.SECONDS,
         state_class=SensorStateClass.MEASUREMENT,
+        device_group="vpp",
         value_function=value_function_remotecontrol_autorepeat_remaining,
         depends_on=["_repeatUntil"],
         recompute_each_poll=True,
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         icon="mdi:home-clock",
     ),
     SolaXModbusSensorEntityDescription(
-        name="Remotecontrol current PV power limit",
+        name="Current Inverter Power (Mode 1)",
+        key="remotecontrol_current_inverter_power",
+        native_unit_of_measurement=UnitOfPower.WATT,
+        state_class=SensorStateClass.MEASUREMENT,
+        device_group="vpp",
+        value_function=value_function_remotecontrol_current_power,
+        depends_on=[],
+        allow_none=True,
+        recompute_each_poll=True,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
+        icon="mdi:solar-power-variant",
+        suggested_display_precision=0,
+    ),
+    SolaXModbusSensorEntityDescription(
+        name="Current PV Limit (Mode 8)",
         key="remotecontrol_current_pv_power_limit",
         native_unit_of_measurement=UnitOfPower.WATT,
         state_class=SensorStateClass.MEASUREMENT,
-        value_function=value_function_remotecontrol_current_pv_power_limit,
+        device_group="vpp",
+        value_function=value_function_remotecontrol_current_power,
         depends_on=[],
         allow_none=True,
         recompute_each_poll=True,
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         suggested_display_precision=0,
         icon="mdi:solar-power-variant",
-        entity_registry_enabled_default=False,
     ),
     SolaXModbusSensorEntityDescription(
-        name="Remotecontrol current pushmode power",
+        name="Current Push Power (Mode 8)",
         key="remotecontrol_current_pushmode_power",
         native_unit_of_measurement=UnitOfPower.WATT,
         state_class=SensorStateClass.MEASUREMENT,
-        value_function=value_function_remotecontrol_current_pushmode_power,
+        device_group="vpp",
+        value_function=value_function_remotecontrol_current_power,
         depends_on=[],
         allow_none=True,
         recompute_each_poll=True,
-        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6,
+        allowedtypes=AC | HYBRID | GEN4 | GEN5 | GEN6 | VPP,
         icon="mdi:solar-power-variant",
         suggested_display_precision=0,
-        entity_registry_enabled_default=False,
     ),
     SolaXModbusSensorEntityDescription(
         name="Software Version",
@@ -13410,38 +13505,14 @@ class solax_plugin(plugin_base):
             seriesnumber = "unknown"
 
         # derive invertertupe from seriiesnumber
-        if seriesnumber.startswith("L30"):
-            invertertype = HYBRID | GEN2 | X1  # Gen2 X1 SK-TL 3kW
+        if seriesnumber.startswith(("L30", "L37", "L50")):
+            invertertype = HYBRID | GEN2 | X1  # Gen2 X1 SK-TL 3-5kW
             self.inverter_model = f"X1-Hybrid-{seriesnumber[1:2]}.{seriesnumber[2:3]}kW SK-TL"
-        elif seriesnumber.startswith("U30"):
-            invertertype = HYBRID | GEN2 | X1  # Gen2 X1 SK-SU 3kW
+        elif seriesnumber.startswith(("U30", "U37", "U50")):
+            invertertype = HYBRID | GEN2 | X1  # Gen2 X1 SK-SU 3-5kW
             self.inverter_model = f"X1-Hybrid-{seriesnumber[1:2]}.{seriesnumber[2:3]}kW SK-SU"
-        elif seriesnumber.startswith("L37"):
-            invertertype = HYBRID | GEN2 | X1  # Gen2 X1 SK-TL 3.7kW Untested
-            self.inverter_model = f"X1-Hybrid-{seriesnumber[1:2]}.{seriesnumber[2:3]}kW SK-TL"
-        elif seriesnumber.startswith("U37"):
-            invertertype = HYBRID | GEN2 | X1  # Gen2 X1 SK-SU 3.7kW Untested
-            self.inverter_model = f"X1-Hybrid-{seriesnumber[1:2]}.{seriesnumber[2:3]}kW SK-SU"
-        elif seriesnumber.startswith("L50"):
-            invertertype = HYBRID | GEN2 | X1  # Gen2 X1 SK-TL 5kW
-            self.inverter_model = f"X1-Hybrid-{seriesnumber[1:2]}.{seriesnumber[2:3]}kW SK-TL"
-        elif seriesnumber.startswith("U50"):
-            invertertype = HYBRID | GEN2 | X1  # Gen2 X1 SK-SU 5kW
-            self.inverter_model = f"X1-Hybrid-{seriesnumber[1:2]}.{seriesnumber[2:3]}kW SK-SU"
-        elif seriesnumber.startswith("H1E"):
-            invertertype = HYBRID | GEN3 | X1  # Gen3 X1 Early
-            self.inverter_model = f"X1-Hybrid-{seriesnumber[3:4]}.{seriesnumber[4:5]}kW"
-        elif seriesnumber.startswith("H1I"):
-            invertertype = HYBRID | GEN3 | X1  # Gen3 X1 Alternative
-            self.inverter_model = f"X1-Hybrid-{seriesnumber[3:4]}.{seriesnumber[4:5]}kW"
-        elif seriesnumber.startswith("HCC"):
-            invertertype = HYBRID | GEN3 | X1  # Gen3 X1 Alternative
-            self.inverter_model = f"X1-Hybrid-{seriesnumber[3:4]}.{seriesnumber[4:5]}kW"
-        elif seriesnumber.startswith("HUE"):
-            invertertype = HYBRID | GEN3 | X1  # Gen3 X1 Late
-            self.inverter_model = f"X1-Hybrid-{seriesnumber[3:4]}.{seriesnumber[4:5]}kW"
-        elif seriesnumber.startswith("XRE"):
-            invertertype = HYBRID | GEN3 | X1  # Gen3 X1 Alternative
+        elif seriesnumber.startswith(("H1E", "H1I", "HCC", "HUE", "HUI", "XRE")):
+            invertertype = HYBRID | GEN3 | X1  # Gen3 X1
             self.inverter_model = f"X1-Hybrid-{seriesnumber[3:4]}.{seriesnumber[4:5]}kW"
         elif seriesnumber.startswith("XAC"):
             invertertype = AC | GEN3 | X1  # X1AC
@@ -13452,75 +13523,30 @@ class solax_plugin(plugin_base):
         elif seriesnumber.startswith("H3DE"):
             invertertype = HYBRID | GEN3 | X3  # Gen3 X3
             self.inverter_model = f"X3-Hybrid-{seriesnumber[3:5]}kW"
-        elif seriesnumber.startswith("H3E"):
+        elif seriesnumber.startswith(("H3E", "H3LE", "H3PE", "H3UE")):
             invertertype = HYBRID | GEN3 | X3  # Gen3 X3
             self.inverter_model = f"X3-Hybrid-{seriesnumber[4:6]}kW"
-        elif seriesnumber.startswith("H3LE"):
-            invertertype = HYBRID | GEN3 | X3  # Gen3 X3
-            self.inverter_model = f"X3-Hybrid-{seriesnumber[4:6]}kW"
-        elif seriesnumber.startswith("H3PE"):
-            invertertype = HYBRID | GEN3 | X3  # Gen3 X3
-            self.inverter_model = f"X3-Hybrid-{seriesnumber[4:6]}kW"
-        elif seriesnumber.startswith("H3UE"):
-            invertertype = HYBRID | GEN3 | X3  # Gen3 X3
-            self.inverter_model = f"X3-Hybrid-{seriesnumber[4:6]}kW"
-        elif seriesnumber.startswith("F3D"):
+        elif seriesnumber.startswith(("F3D", "F3E")):
             invertertype = AC | GEN3 | X3  # RetroFit
             self.inverter_model = "X3-RetroFit"
-        elif seriesnumber.startswith("F3E"):
-            invertertype = AC | GEN3 | X3  # RetroFit
-            self.inverter_model = "X3-RetroFit"
-        elif seriesnumber.startswith("63130"):
-            invertertype = HYBRID | GEN4 | X1  # Gen4 X1 3.0kW (TIGO TSI 3kW)
+        elif seriesnumber.startswith(("63130", "63150", "63160")):
+            invertertype = HYBRID | GEN4 | X1  # Gen4 X1 3.0-6.0kW (TIGO TSI 3kW-6kW)
             self.inverter_model = f"X1-TIGO-TSI-{seriesnumber[3:4]}.{seriesnumber[4:5]}kW"
-        elif seriesnumber.startswith("63150"):
-            invertertype = HYBRID | GEN4 | X1  # Gen4 X1 5.0kW
-            self.inverter_model = f"X1-TIGO-TSI-{seriesnumber[3:4]}.{seriesnumber[4:5]}kW"
-        elif seriesnumber.startswith("63160"):
-            invertertype = HYBRID | GEN4 | X1  # Gen4 X1 6.0kW (TIGO TSI-6K1D)
-            self.inverter_model = f"X1-TIGO-TSI-{seriesnumber[3:4]}.{seriesnumber[4:5]}kW"
-        elif seriesnumber.startswith("H43"):
-            invertertype = HYBRID | GEN4 | X1  # Gen4 X1 3kW / 3.7kW
+        elif seriesnumber.startswith(("H43", "H44", "H450", "H460", "H475")):
+            invertertype = HYBRID | GEN4 | X1  # Gen4 X1 3kW-7.5kW
             self.inverter_model = f"X1-Hybrid-{seriesnumber[2:3]}.{seriesnumber[3:4]}kW"
-        elif seriesnumber.startswith("H44"):
-            invertertype = HYBRID | GEN4 | X1  # Gen4 X1 alt 5kW
-            self.inverter_model = f"X1-Hybrid-{seriesnumber[2:3]}.{seriesnumber[3:4]}kW"
-        elif seriesnumber.startswith("H450"):
-            invertertype = HYBRID | GEN4 | X1  # Gen4 X1 5.0kW
-            self.inverter_model = f"X1-Hybrid-{seriesnumber[2:3]}.{seriesnumber[3:4]}kW"
-        elif seriesnumber.startswith("H460"):
-            invertertype = HYBRID | GEN4 | X1  # Gen4 X1 6kW?
-            self.inverter_model = f"X1-Hybrid-{seriesnumber[2:3]}.{seriesnumber[3:4]}kW"
-        elif seriesnumber.startswith("H475"):
-            invertertype = HYBRID | GEN4 | X1  # Gen4 X1 7.5kW
-            self.inverter_model = f"X1-Hybrid-{seriesnumber[2:3]}.{seriesnumber[3:4]}kW"
-        elif seriesnumber.startswith("F43"):
-            invertertype = AC | GEN4 | X1  # RetroFit X1 3kW / 3.7kW?
-            self.inverter_model = f"X1-RetroFit-{seriesnumber[2:3]}.{seriesnumber[3:4]}kW"
-        elif seriesnumber.startswith("F450"):
-            invertertype = AC | GEN4 | X1  # RetroFit 5kW
-            self.inverter_model = f"X1-RetroFit-{seriesnumber[2:3]}.{seriesnumber[3:4]}kW"
-        elif seriesnumber.startswith("F460"):
-            invertertype = AC | GEN4 | X1  # RetroFit X1 6kW?
-            self.inverter_model = f"X1-RetroFit-{seriesnumber[2:3]}.{seriesnumber[3:4]}kW"
-        elif seriesnumber.startswith("F475"):
-            invertertype = AC | GEN4 | X1  # RetroFit X1 7.5kW?
+        elif seriesnumber.startswith(("F43", "F450", "F460", "F475")):
+            invertertype = AC | GEN4 | X1  # RetroFit X1 3kW-7.5kW
             self.inverter_model = f"X1-RetroFit-{seriesnumber[2:3]}.{seriesnumber[3:4]}kW"
         elif seriesnumber.startswith("PRE"):
             invertertype = AC | GEN4 | X1  # RetroFit
             self.inverter_model = "X1-RetroFit"
-        elif seriesnumber.startswith("H53"):
-            invertertype = HYBRID | GEN5 | X1  # X1-IES 3.7kW?
-            self.inverter_model = f"X1-IES-{seriesnumber[2:3]}.{seriesnumber[3:4]}kW"
-        elif seriesnumber.startswith("H55"):
-            invertertype = HYBRID | GEN5 | X1 | MPPT3  # X1-IES 5kW?
-            self.inverter_model = f"X1-IES-{seriesnumber[2:3]}.{seriesnumber[3:4]}kW"
-        elif seriesnumber.startswith("H56"):
-            invertertype = HYBRID | GEN5 | X1 | MPPT3  # X1-IES 6kW?
-            self.inverter_model = f"X1-IES-{seriesnumber[2:3]}.{seriesnumber[3:4]}kW"
-        elif seriesnumber.startswith("H58"):
-            invertertype = HYBRID | GEN5 | X1 | MPPT3  # X1-IES 8kW
-            self.inverter_model = f"X1-IES-{seriesnumber[2:3]}.{seriesnumber[3:4]}kW"
+        elif seriesnumber.startswith(("H53", "H55", "H56", "H58")):
+            invertertype = HYBRID | GEN5 | X1  # X1-IES 3.7kW-8kW
+            kw_string = f"{seriesnumber[2:3]}.{seriesnumber[3:4]}"
+            if float(kw_string) >= 5:
+                invertertype |= MPPT3
+            self.inverter_model = f"X1-IES-{kw_string}kW"
         elif seriesnumber.startswith("10M"):
             kw_value = int(seriesnumber[3:5], 16)
             invertertype = HYBRID | GEN6 | X1
@@ -13532,10 +13558,7 @@ class solax_plugin(plugin_base):
         elif seriesnumber.startswith("63110"):
             invertertype = HYBRID | GEN4 | X3  # TIGO TSI X3
             self.inverter_model = "X3-TIGO TSI"
-        elif seriesnumber.startswith("H31"):
-            invertertype = HYBRID | GEN4 | X3  # TIGO TSI X3
-            self.inverter_model = "X3-TIGO TSI"
-        elif seriesnumber.startswith(("H34", "N34")):
+        elif seriesnumber.startswith(("H31", "H34", "N34")):
             invertertype = HYBRID | GEN4 | X3  # Gen4 X3 5-15kW
             self.inverter_model = f"X3-Hybrid-{int(seriesnumber[4:6])}kW"
         elif seriesnumber.startswith("H3VC83"):
@@ -13544,123 +13567,54 @@ class solax_plugin(plugin_base):
         elif seriesnumber.startswith("F34"):
             invertertype = AC | GEN4 | X3  # Gen4 X3 FIT
             self.inverter_model = "X3-RetroFit"
-        elif seriesnumber.startswith("H35A0"):
-            invertertype = HYBRID | GEN5 | X3  # X3-IES 4-8kW A
+        elif seriesnumber.startswith(("H35A0", "P35A0", "H35F0")):
+            invertertype = HYBRID | GEN5 | X3  # X3-IES 4-8kW A/P/F
             self.inverter_model = f"X3-IES-{seriesnumber[5:6]}kW"
-        elif seriesnumber.startswith("H35A1"):
-            invertertype = HYBRID | GEN5 | X3  # X3-IES 10-15kW A
+        elif seriesnumber.startswith(("H35A1", "H35F1")):
+            invertertype = HYBRID | GEN5 | X3  # X3-IES 10-15kW A/F
             self.inverter_model = f"X3-IES-{seriesnumber[4:6]}kW"
-        elif seriesnumber.startswith("P35A0"):
-            invertertype = HYBRID | GEN5 | X3  # X3-IES 4-8kW P
-            self.inverter_model = f"X3-IES-{seriesnumber[5:6]}kW"
-        elif seriesnumber.startswith("P35A1"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3-IES 10-15kW P
+        elif seriesnumber.startswith(("P35G1", "P35A1")):
+            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3-IES 10-15kW P/G
             self.inverter_model = f"X3-IES-{seriesnumber[4:6]}kW"
-        elif seriesnumber.startswith("H35F0"):
-            invertertype = HYBRID | GEN5 | X3  # X3-IES 4-8kW F
-            self.inverter_model = f"X3-IES-{seriesnumber[5:6]}kW"
-        elif seriesnumber.startswith("H35F1"):
-            invertertype = HYBRID | GEN5 | X3  # X3-IES 10-15kW F
-            self.inverter_model = f"X3-IES-{seriesnumber[4:6]}kW"
-        elif seriesnumber.startswith("P35G1"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3-IES-P 10-15kW G
-            self.inverter_model = f"X3-IES-{seriesnumber[4:6]}kW"
-        elif seriesnumber.startswith(("H3BC15L", "H3BC15M")):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra 15KP C #1668
-            self.inverter_model = "X3-Ultra-15kW"
-        elif seriesnumber.startswith("H3BC15"):
-            invertertype = HYBRID | GEN5 | X3  # X3 Ultra C
-            self.inverter_model = "X3-Ultra-15kW"
+        elif seriesnumber.startswith(("H3BC15L", "H3BC15M", "H3BC20L", "H3BC20K", "H3BC25", "H3BC30")):
+            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra C 3MPPT
+            self.inverter_model = f"X3-Ultra-{seriesnumber[4:6]}kW"
+        elif seriesnumber.startswith(("H3BC15", "H3BC20")):
+            invertertype = HYBRID | GEN5 | X3  # X3 Ultra C 15kW-20kW 2MPPT
+            self.inverter_model = f"X3-Ultra-{seriesnumber[4:6]}kW"
         elif seriesnumber.startswith("H3BC19"):
-            invertertype = HYBRID | GEN5 | X3  # X3 Ultra C
+            invertertype = HYBRID | GEN5 | X3  # X3 Ultra C 19.9kW 2MPPT
             self.inverter_model = "X3-Ultra-19.9kW"
-        elif seriesnumber.startswith("H3BC20L"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra 20KP C
-            self.inverter_model = "X3-Ultra-20kW"
-        elif seriesnumber.startswith("H3BC20K"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra 20KP C #1668
-            self.inverter_model = "X3-Ultra-20kW"
-        elif seriesnumber.startswith("H3BC20"):
-            invertertype = HYBRID | GEN5 | X3  # X3 Ultra C
-            self.inverter_model = "X3-Ultra-20kW"
-        elif seriesnumber.startswith("H3BC25"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra C
-            self.inverter_model = "X3-Ultra-25kW"
-        elif seriesnumber.startswith("H3BC30"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra C
-            self.inverter_model = "X3-Ultra-30kW"
-        elif seriesnumber.startswith("H3BD15L"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra 15KP D #1668
-            self.inverter_model = "X3-Ultra-15kW"
-        elif seriesnumber.startswith("H3BD15"):
-            invertertype = HYBRID | GEN5 | X3  # X3 Ultra D
-            self.inverter_model = "X3-Ultra-15kW"
+        elif seriesnumber.startswith(("H3BD15L", "H3BD20L", "H3BD20K", "H3BD25", "H3BD30")):
+            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra D 3MPPT
+            self.inverter_model = f"X3-Ultra-{seriesnumber[4:6]}kW"
+        elif seriesnumber.startswith(("H3BD15", "H3BD20")):
+            invertertype = HYBRID | GEN5 | X3  # X3 Ultra D 15kW-20kW 2MPPT
+            self.inverter_model = f"X3-Ultra-{seriesnumber[4:6]}kW"
         elif seriesnumber.startswith("H3BD19"):
-            invertertype = HYBRID | GEN5 | X3  # X3 Ultra D
+            invertertype = HYBRID | GEN5 | X3  # X3 Ultra D 19.9kW 2MPPT
             self.inverter_model = "X3-Ultra-19.9kW"
-        elif seriesnumber.startswith("H3BD20L"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra 20KP D
-            self.inverter_model = "X3-Ultra-20kW"
-        elif seriesnumber.startswith("H3BD20K"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra 20KP D #1668
-            self.inverter_model = "X3-Ultra-20kW"
-        elif seriesnumber.startswith("H3BD20"):
-            invertertype = HYBRID | GEN5 | X3  # X3 Ultra D
-            self.inverter_model = "X3-Ultra-20kW"
-        elif seriesnumber.startswith("H3BD25"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra D
-            self.inverter_model = "X3-Ultra-20kW"
-        elif seriesnumber.startswith("H3BD30"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra D
-            self.inverter_model = "X3-Ultra-30kW"
-        elif seriesnumber.startswith(("H3BF15L", "H3BF15K")):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra 15KP F #1668
-            self.inverter_model = "X3-Ultra-15kW"
-        elif seriesnumber.startswith("H3BF15"):
-            invertertype = HYBRID | GEN5 | X3  # X3 Ultra F
-            self.inverter_model = "X3-Ultra-15kW"
+        elif seriesnumber.startswith(("H3BF15L", "H3BF15K", "H3BF20L", "H3BF20K", "H3BF25", "H3BF30")):
+            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra F 3MPPT
+            self.inverter_model = f"X3-Ultra-{seriesnumber[4:6]}kW"
+        elif seriesnumber.startswith(("H3BF15", "H3BF20")):
+            invertertype = HYBRID | GEN5 | X3  # X3 Ultra F 15kW-20kW 2MPPT
+            self.inverter_model = f"X3-Ultra-{seriesnumber[4:6]}kW"
         elif seriesnumber.startswith("H3BF19"):
-            invertertype = HYBRID | GEN5 | X3  # X3 Ultra F
+            invertertype = HYBRID | GEN5 | X3  # X3 Ultra F 19.9kW 2MPPT
             self.inverter_model = "X3-Ultra-19.9kW"
-        elif seriesnumber.startswith("H3BF20L"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra 20KP F
-            self.inverter_model = "X3-Ultra-20kW"
-        elif seriesnumber.startswith("H3BF20K"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra 20KP F #1668
-            self.inverter_model = "X3-Ultra-20kW"
-        elif seriesnumber.startswith("H3BF20"):
-            invertertype = HYBRID | GEN5 | X3  # X3 Ultra F
-            self.inverter_model = "X3-Ultra-20kW"
-        elif seriesnumber.startswith("H3BF25"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra F
-            self.inverter_model = "X3-Ultra-25kW"
-        elif seriesnumber.startswith("H3BF30"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra F
-            self.inverter_model = "X3-Ultra-30kW"
-        elif seriesnumber.startswith("H3BG15L"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra 15KP G #1668
-            self.inverter_model = "X3-Ultra-15kW"
-        elif seriesnumber.startswith("H3BG15"):
-            invertertype = HYBRID | GEN5 | X3  # X3 Ultra G
-            self.inverter_model = "X3-Ultra-15kW"
+        elif seriesnumber.startswith(("H3BG15L", "H3BG20L", "H3BG20K", "H3BG25", "H3BG30")):
+            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra G 3MPPT
+            self.inverter_model = f"X3-Ultra-{seriesnumber[4:6]}kW"
+        elif seriesnumber.startswith(("H3BG15", "H3BG20")):
+            invertertype = HYBRID | GEN5 | X3  # X3 Ultra G 15kW-20kW 2MPPT
+            self.inverter_model = f"X3-Ultra-{seriesnumber[4:6]}kW"
         elif seriesnumber.startswith("H3BG19"):
-            invertertype = HYBRID | GEN5 | X3  # X3 Ultra G
+            invertertype = HYBRID | GEN5 | X3  # X3 Ultra G 19.9kW 2MPPT
             self.inverter_model = "X3-Ultra-19.9kW"
-        elif seriesnumber.startswith("H3BG20L"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra 20KP G
-            self.inverter_model = "X3-Ultra-20kW"
-        elif seriesnumber.startswith("H3BG20K"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra 20KP G #1668
-            self.inverter_model = "X3-Ultra-20kW"
-        elif seriesnumber.startswith("H3BG20"):
-            invertertype = HYBRID | GEN5 | X3  # X3 Ultra G
-            self.inverter_model = "X3-Ultra-20kW"
-        elif seriesnumber.startswith("H3BG25"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra G
-            self.inverter_model = "X3-Ultra-20kW"
-        elif seriesnumber.startswith("H3BG30"):
-            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3 Ultra G
-            self.inverter_model = "X3-Ultra-30kW"
+        elif seriesnumber.startswith(("H3BH10", "H3BH15")):
+            invertertype = HYBRID | GEN5 | MPPT3 | X3  # X3-ULT-GLV 3MPPT
+            self.inverter_model = f"X3-Ultra-GLV-{seriesnumber[4:6]}kW"
         elif seriesnumber.startswith("10K"):
             kw_value = int(seriesnumber[3:5], 16)
             invertertype = HYBRID | GEN6 | X3  # X3-HYB-G4 PRO
@@ -13670,118 +13624,46 @@ class solax_plugin(plugin_base):
         elif seriesnumber.startswith("8021"):
             invertertype = HYBRID | GEN5 | MPPT5 | X3  # X3-Aelio #1555, Contains 5 or 6 MPPT depending on size
             self.inverter_model = "X3-Aelio"
-        elif seriesnumber.startswith("XAU"):
+        elif seriesnumber.startswith(("XAU", "XBE")):
             invertertype = MIC | GEN2 | X1  # X1-Boost
             self.inverter_model = "X1-Boost"
-        elif seriesnumber.startswith("XB3"):
-            invertertype = MIC | GEN3 | X1  # X1-Boost G3
-            self.inverter_model = "X1-Boost"
-        elif seriesnumber.startswith("XBE"):
-            invertertype = MIC | GEN2 | X1  # X1-Boost
-            self.inverter_model = "X1-Boost"
-        elif seriesnumber.startswith("XBU"):
+        elif seriesnumber.startswith(("XB3", "XBU")):
             invertertype = MIC | GEN3 | X1  # X1-Boost G3 #2351
             self.inverter_model = "X1-Boost"
-        elif seriesnumber.startswith("XAT"):
-            invertertype = MIC | GEN3 | X1  # X1-Mini G3 #1340
-            self.inverter_model = "X1-Mini"
-        elif seriesnumber.startswith("XM2"):
-            invertertype = MIC | GEN3 | X1  # X1-Mini G3 #2153
-            self.inverter_model = "X1-Mini"
-        elif seriesnumber.startswith("XM3"):
+        elif seriesnumber.startswith(("XAT", "XM2", "XM3", "XMA")):
             invertertype = MIC | GEN3 | X1  # X1-Mini G3
             self.inverter_model = "X1-Mini"
-        elif seriesnumber.startswith("XB4"):
+        elif seriesnumber.startswith(("XB4", "ZA4")):
             invertertype = MIC | GEN4 | X1  # X1-Boost G4
             self.inverter_model = "X1-Boost"
         elif seriesnumber.startswith("XM4"):
             invertertype = MIC | GEN4 | X1  # X1-Mini G4
             self.inverter_model = "X1-Mini"
-        elif seriesnumber.startswith("XMA"):
-            invertertype = MIC | GEN3 | X1  # X1-Mini G3
-            self.inverter_model = "X1-Mini"
-        elif seriesnumber.startswith("ZA4"):
-            invertertype = MIC | GEN4 | X1  # X1-Boost G4
-            self.inverter_model = "X1-Boost"
         elif seriesnumber.startswith("XST"):
             invertertype = MIC | GEN4 | X1 | MPPT3  # X1-SMART-G2 (Gen4 Registers)
             self.inverter_model = "X1-SMART-G2"
-        elif seriesnumber.startswith("MC103T"):
+        elif seriesnumber.startswith(("MC103T", "MC402T", "MC502T", "MC602T", "MC702T", "MC802T", "MC803T")):
             invertertype = MIC | GEN | X3  # MIC X3
+            self.inverter_model = "X3-MIC"
+        elif seriesnumber.startswith("MCU08T"):
+            invertertype = MIC | GEN | X3  # MIC X3 8kW
             self.inverter_model = "X3-MIC"
         elif seriesnumber.startswith("MP153T"):
             invertertype = MIC | GEN | X3  # MIC X3
             self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MC402T"):
-            invertertype = MIC | GEN | X3  # MIC X3 #1339
-            self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MC502T"):
-            invertertype = MIC | GEN | X3  # MIC X3
-            self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MU502T"):
-            invertertype = MIC | GEN | X3  # MIC X3
-            self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MC602T"):
-            invertertype = MIC | GEN | X3  # MIC X3 6kW
-            self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MU602T"):
-            invertertype = MIC | GEN | X3  # MIC X3 6kW
-            self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MC702T"):
-            invertertype = MIC | GEN | X3  # MIC X3
-            self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MU702T"):
-            invertertype = MIC | GEN | X3  # MIC X3
-            self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MC802T"):
-            invertertype = MIC | GEN | X3  # MIC X3 8kW
-        elif seriesnumber.startswith("MCU08T"):
-            invertertype = MIC | GEN | X3  # MIC X3 8kW
-        elif seriesnumber.startswith("MU802T"):
-            invertertype = MIC | GEN | X3  # MIC X3
-        elif seriesnumber.startswith("MC803T"):
-            invertertype = MIC | GEN | X3  # MIC X3
-            self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MU803T"):
-            invertertype = MIC | GEN | X3  # MIC X3
-            self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MU902T"):
-            invertertype = MIC | GEN | X3  # MIC X3
-            self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MU103T"):
+        elif seriesnumber.startswith(("MU502T", "MU602T", "MU702T", "MU802T", "MU803T", "MU902T", "MU103T")):
             invertertype = MIC | GEN | X3  # MIC X3
             self.inverter_model = "X3-MIC"
         elif seriesnumber.startswith("MC806T"):
             invertertype = MIC | GEN2 | X3  # MIC X3
             self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MU806T"):
-            invertertype = MIC | GEN2 | X3  # MIC X3
-            self.inverter_model = "X3-MIC"
         elif seriesnumber.startswith("MC106T"):
             invertertype = MIC | GEN2 | X3  # MIC X3
             self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MC203T"):
+        elif seriesnumber.startswith(("MC203T", "MC204T", "MC205T", "MC206T", "MC208T", "MC210T", "MC212T", "MC215T")):
             invertertype = MIC | GEN2 | X3  # MIC X3
             self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MC204T"):
-            invertertype = MIC | GEN2 | X3  # MIC X3
-            self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MC205T"):
-            invertertype = MIC | GEN2 | X3  # MIC X3
-            self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MC206T"):
-            invertertype = MIC | GEN2 | X3  # MIC X3
-            self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MC208T"):
-            invertertype = MIC | GEN2 | X3  # MIC X3
-            self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MC210T"):
-            invertertype = MIC | GEN2 | X3  # MIC X3
-            self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MC212T"):
-            invertertype = MIC | GEN2 | X3  # MIC X3
-            self.inverter_model = "X3-MIC"
-        elif seriesnumber.startswith("MC215T"):
+        elif seriesnumber.startswith("MU806T"):
             invertertype = MIC | GEN2 | X3  # MIC X3
             self.inverter_model = "X3-MIC"
         elif seriesnumber.startswith("MP156T"):
@@ -13822,10 +13704,13 @@ class solax_plugin(plugin_base):
 
             read_eps = configdict.get(CONF_READ_EPS, DEFAULT_READ_EPS)
             read_pm = configdict.get(CONF_READ_PM, DEFAULT_READ_PM)
+            read_vpp = configdict.get(CONF_READ_VPP, DEFAULT_READ_VPP)
             if read_eps:
                 invertertype = invertertype | EPS
             if read_pm:
                 invertertype = invertertype | PM
+            if read_vpp:
+                invertertype = invertertype | VPP
 
         return invertertype
 
@@ -13840,12 +13725,13 @@ class solax_plugin(plugin_base):
         dcbmatch = ((inverterspec & entitymask & ALL_DCB_GROUP) != 0) or (entitymask & ALL_DCB_GROUP == 0)
         mpptmatch = ((inverterspec & entitymask & ALL_MPPT_GROUP) != 0) or (entitymask & ALL_MPPT_GROUP == 0)
         pmmatch = ((inverterspec & entitymask & ALL_PM_GROUP) != 0) or (entitymask & ALL_PM_GROUP == 0)
+        vppmatch = ((inverterspec & entitymask & ALL_VPP_GROUP) != 0) or (entitymask & ALL_VPP_GROUP == 0)
         blacklisted = False
         if blacklist:
             for start in blacklist:
                 if serialnumber.startswith(start):
                     blacklisted = True
-        return (genmatch and xmatch and hybmatch and epsmatch and dcbmatch and mpptmatch and pmmatch) and not blacklisted
+        return (genmatch and xmatch and hybmatch and epsmatch and dcbmatch and mpptmatch and pmmatch and vppmatch) and not blacklisted
 
     def getSoftwareVersion(self, new_data: dict[str, Any]) -> str | None:
         return new_data.get("software_version", None)
@@ -13856,13 +13742,11 @@ class solax_plugin(plugin_base):
     def localDataCallback(self, hub: Any) -> bool:
         # adapt the read scales for export_control_user_limit if exception is configured
         # only called after initial polling cycle and subsequent modifications to local data
-        _LOGGER.info("local data update callback")
-
         config_scale_entity = hub.numberEntities.get("config_export_control_limit_readscale")
         if config_scale_entity and config_scale_entity.enabled:
             new_read_scale = hub.data.get("config_export_control_limit_readscale")
             if new_read_scale is not None:
-                _LOGGER.info("local data update callback for read_scale: %s enabled: %s", new_read_scale, config_scale_entity.enabled)
+                _LOGGER.debug("local data update callback for read_scale: %s enabled: %s", new_read_scale, config_scale_entity.enabled)
                 number_entity = hub.numberEntities.get("export_control_user_limit")
                 sensor_entity = hub.sensorEntities.get("export_control_user_limit")
                 if number_entity:
@@ -13895,7 +13779,7 @@ class solax_plugin(plugin_base):
                         native_min_value=-system_limit_w,
                         native_max_value=system_limit_w,
                     )
-                    _LOGGER.info("Parallel Master: Set %s limits to ±%sW (inverter_power_kw=%skW)", key, system_limit_w, hub.inverterPowerKw)
+                    _LOGGER.debug("Parallel Master: Set %s limits to ±%sW (inverter_power_kw=%skW)", key, system_limit_w, hub.inverterPowerKw)
 
         # For single inverters or if config_max_export is enabled, use config_max_export.
         # Parallel Master active-power limits are handled above using total system power,
@@ -13920,7 +13804,7 @@ class solax_plugin(plugin_base):
                         number_entity.entity_description,
                         native_max_value=new_max_export,
                     )
-                    _LOGGER.info("local data update callback for entity: %s new limit: %s", key, new_max_export)
+                    _LOGGER.debug("local data update callback for entity: %s new limit: %s", key, new_max_export)
 
         return False
 
@@ -14116,6 +14000,7 @@ ENERGY_DASHBOARD_MAPPING = EnergyDashboardMapping(
 EXTERNAL_SOURCE_TYPES: dict[str, UnitOfPower | None] = {
     "house_load": UnitOfPower.WATT,
     "measured_power": UnitOfPower.WATT,
+    "generator_power": UnitOfPower.WATT,
 }
 
 plugin_instance = solax_plugin(
@@ -14137,4 +14022,5 @@ plugin_instance = solax_plugin(
     default_input_scangroup=SCAN_GROUP_AUTO,  # SCAN_GROUP_MEDIUM for slow changing units like temperature, kWh, ...
     auto_default_scangroup=SCAN_GROUP_FAST,
     auto_slow_scangroup=SCAN_GROUP_MEDIUM,
+    autorepeat_local_outputs=AUTOREPEAT_VPP_LOCAL_OUTPUTS,
 )

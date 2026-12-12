@@ -6,7 +6,7 @@ globalThis.OAKS_LT_SHIM = "\n/* oaks light shim */text[fill=\"#35c9e6\" i],tspan
 // Names + thumbnails = the Frigate event at the door at that moment; the big picture / Play clip
 // = Frigate recording through HA's Frigate proxy (signed paths, no extra camera connection).
 // Config: layout: desktop|phone, entity (sensor.doorbell_rings), camera (Doorbell), instance_id (frigate).
-const RC_VERSION = "2";
+const RC_VERSION = "3";
 const RC_BELL = "M21,19V20H3V19L5,17V11C5,7.9 7.03,5.17 10,4.29C10,4.19 10,4.1 10,4A2,2 0 0,1 12,2A2,2 0 0,1 14,4C14,4.1 14,4.19 14,4.29C16.97,5.17 19,7.9 19,11V17L21,19M14,21A2,2 0 0,1 12,23A2,2 0 0,1 10,21";
 const RC_TZ = "Europe/Dublin", RC_DAY = 86400, RC_GAP = 300; // rings within 5 min = one visit
 const RC_CSS = `
@@ -51,6 +51,7 @@ h3 .r{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:400}
 .acts{display:flex;gap:8px;margin-top:14px}
 .acts button{flex:0 1 220px;background:var(--sc-cy);border:1px solid var(--sc-cy);color:var(--sc-card);border-radius:10px;padding:10px;font-size:14px;cursor:pointer;font-weight:500}
 .msg{padding:28px 22px;color:var(--sc-sec);font-size:14px}
+.rp{color:var(--sc-gr);font-size:13px;margin-top:3px}.vh+.rp,.rings+.rp{margin-top:10px}
 .inl{grid-column:1/-1;display:none}.v.sel .inl{display:block}
 .inl .big{margin-top:6px;border-radius:8px}
 /* phone: banner LOCKED 139 px, chips under the text (page standard 03-12) */
@@ -67,7 +68,7 @@ h3 .r{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:400}
 
 class RingsCard extends HTMLElement {
   setConfig(c) {
-    this._c = Object.assign({ layout: "desktop", entity: "sensor.doorbell_rings", camera: "Doorbell", instance_id: "frigate" }, c || {});
+    this._c = Object.assign({ layout: "desktop", entity: "sensor.doorbell_rings", replies_entity: "sensor.doorbell_quick_replies", camera: "Doorbell", instance_id: "frigate" }, c || {});
     this._sel = this._c.layout === "phone" ? -1 : 0; this._ring = 0;
   }
   getCardSize() { return 12; }
@@ -75,7 +76,7 @@ class RingsCard extends HTMLElement {
   set hass(h) {
     this._hass = h;
     if (!this._root) this._build();
-    const st = h.states[this._c.entity], key = st ? st.last_updated : "none";
+    const st = h.states[this._c.entity], rs = h.states[this._c.replies_entity], key = (st ? st.last_updated : "none") + "|" + (rs ? rs.last_updated : "none");
     if (key !== this._key) { this._key = key; this._load(); }
     this._theme();
   }
@@ -139,6 +140,13 @@ class RingsCard extends HTMLElement {
         const sl = named && (Array.isArray(named.sub_label) ? named.sub_label[0] : named.sub_label);
         v.who = sl || null; v.person = cands.some((e) => e.label === "person"); v.ev = cands[0] ? cands[0].id : null;
       }
+      // quick replies: attach each to the visit whose last ring is the latest one before it (within 10 min)
+      const reps = ((h.states[c.replies_entity] || { attributes: {} }).attributes.replies || []).map((r) => ({ ts: Number(r.ts), text: String(r.text) })).filter((r) => r.ts > 0);
+      for (const r of reps) {
+        let best = null;
+        for (const v of V) { if (v.p[0] <= r.ts + 5 && (!best || v.p[0] > best.p[0])) best = v; }
+        if (best && r.ts - best.p[best.p.length - 1] <= 600) (best.replies = best.replies || []).push(r);
+      }
       V.reverse();
       this._P = P; this._V = V; this._err = null;
       if (this._sel >= V.length) this._sel = V.length ? 0 : -1;
@@ -182,6 +190,7 @@ class RingsCard extends HTMLElement {
            : `<div class="grid"><div class="col l"><h3>Visits <span class="r">rings within 5 min = one visit</span></h3><div class="list" id="list"></div></div><div class="col" id="viewer"></div></div>`}`;
     this._list();
   }
+  _repTxt(v) { return (v.replies || []).map((r) => `<div class="rp">↩ Replied: ${r.text} · ${this._hm(r.ts)}</div>`).join(""); }
   _whoTxt(v) { return v.who ? `<span class="who">${v.who}</span><span class="face">face</span>` : (v.person ? "Person, not recognised" : "Nobody detected"); }
   _list() {
     const L = this._root.getElementById("list"), ph = this._c.layout === "phone"; if (!L) return;
@@ -190,7 +199,7 @@ class RingsCard extends HTMLElement {
       const dl = this._dayLbl(v.p[0]); if (dl !== cur) { h += `<div class="day">${dl}</div>`; cur = dl; }
       const span = v.p.length > 1 ? ` · over ${Math.max(1, Math.round((v.p[v.p.length - 1] - v.p[0]) / 60))} min` : "";
       h += `<div class="v${i === this._sel ? " sel" : ""}" data-i="${i}">${v.ev ? `<img class="th" data-ev="${v.ev}" alt="">` : `<div class="th none"><svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="${RC_BELL}"/></svg></div>`}
-        <div><div class="vt">${this._hm(v.p[0])}</div><div class="vs">${this._whoTxt(v)}${span}</div></div>${v.p.length > 1 ? `<span class="cnt">${v.p.length}×</span>` : "<span></span>"}
+        <div><div class="vt">${this._hm(v.p[0])}</div><div class="vs">${this._whoTxt(v)}${span}</div>${this._repTxt(v)}</div>${v.p.length > 1 ? `<span class="cnt">${v.p.length}×</span>` : "<span></span>"}
         ${ph && i === this._sel ? `<div class="inl">${this._viewHtml(v, true)}</div>` : ""}</div>`;
     });
     L.innerHTML = h;
@@ -203,6 +212,7 @@ class RingsCard extends HTMLElement {
       <video class="big" id="vid" preload="metadata" playsinline muted data-t="${t}"></video>
       ${inl ? "" : `<div class="vh"><span class="t">${v.who || (v.person ? "Person, not recognised" : "Nobody detected")}</span><span class="s">${v.who ? "recognised by Frigate face" : v.person ? "Frigate saw a person at the door" : ""}</span></div>`}
       <div class="rings">${v.p.map((p, j) => `<button data-ring="${j}" class="${p === t ? "on" : ""}">🔔 ${inl ? "" : "ring " + (j + 1) + " "}<b>${this._hms(p)}</b></button>`).join("")}</div>
+      ${this._repTxt(v)}
       <div class="acts"><button data-act="play">▶ Play clip</button></div>`;
   }
   _viewer() {

@@ -45,6 +45,7 @@ script:
               - label: "Hello, thank you for calling, but Cian is not available today."
                 value: cian_not_available
     variables:
+      started: "{{ as_timestamp(now()) | int(0) }}"
       names:
         cant_get_to_door: "We can't get to the door"
         not_interested: "We are not interested"
@@ -88,6 +89,11 @@ script:
               entity_id: input_select.doorbell_quick_reply_status
             data:
               option: played
+          # 10-12: log the played reply so the Rings page can show it (sensor.doorbell_quick_replies)
+          - event: doorbell_quick_reply
+            event_data:
+              ts: "{{ started }}"
+              text: "{{ names[reply] }}"
         else:
           - action: input_text.set_value
             target:
@@ -127,3 +133,21 @@ script:
           entity_id: input_text.doorbell_quick_reply_text
         data:
           value: ""
+
+# 10-12-2026: keeps the newest 200 played replies (time + label) for the Security > Rings
+# page. Same pattern as sensor.doorbell_rings (attribute restored across restarts).
+template:
+  - triggers:
+      - trigger: event
+        event_type: doorbell_quick_reply
+    sensor:
+      - name: Doorbell quick replies
+        unique_id: doorbell_quick_replies
+        icon: mdi:message-reply-text
+        device_class: timestamp
+        state: "{{ trigger.event.data.ts | int(0) | as_datetime | as_local }}"
+        attributes:
+          replies: >-
+            {% set r = {'ts': trigger.event.data.ts | int(0), 'text': trigger.event.data.text | string} %}
+            {% set old = this.attributes.replies | default([], true) %}
+            {{ (old + [r])[-200:] }}

@@ -448,6 +448,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
             install_method = "manual" if requested or (not retroactive and new_state.context.user_id) else "external"
         cached = coordinator.cache.get(entity_id)
         available_since_from_cache = cached.get("available_since") if cached else None
+        version_available_since_from_cache = cached.get("version_available_since") if cached else None
         # Same "cache already has the right value, read it synchronously
         # before the recompute" reasoning as available_since_from_cache just
         # above -- whatever's already known at this exact moment, never
@@ -459,6 +460,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
         # installed, if its real string happened to already be known).
         from_version_real = cached.get("installed_version_real") if cached else None
         to_version_real = cached.get("latest_version_real") if cached else None
+        # Same reasoning, for a known add-on's own display versions
+        # (addon_upstream_repos.py's own table) -- always present on a cache
+        # entry that has one (coordinator.py's own _addon_display_versions
+        # never returns None), so this is None here only when cached itself
+        # is None (a retroactive install, same as every other field above).
+        from_version_display = cached.get("installed_version_display") if cached else None
+        to_version_display = cached.get("latest_version_display") if cached else None
 
         async def _async_log_install() -> None:
             # Live transition: coordinator.cache already has the right
@@ -475,6 +483,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
             # retroactively-detected install (Home Assistant Core chief
             # among them, since it always restarts itself to finish).
             available_since = available_since_from_cache
+            version_available_since = version_available_since_from_cache
             # Corrected for Core the same way coordinator.py's own cache
             # already is, see release_url_for_entity's own docstring.
             # Computed once here, reused below for the History entry's own
@@ -486,11 +495,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
                 # _async_get_available_since needs it to know whether this
                 # retroactive jump is itself a new, bigger risk or still
                 # covered by whatever max_size was already anchored.
-                size = classify_version_size(
-                    old_version, new_version, known_prerelease=coordinator._known_prerelease(corrected_release_url, new_version)
-                )
-                since = await coordinator._async_get_available_since(entity_id, new_version, size)
-                available_since = since.isoformat()
+                known_prerelease = coordinator._known_prerelease(corrected_release_url, new_version)
+                size = classify_version_size(old_version, new_version, known_prerelease=known_prerelease)
+                since = await coordinator._async_get_available_since(entity_id, new_version, size, known_prerelease=known_prerelease)
+                available_since = since.anchor.isoformat()
+                version_available_since = since.version_since.isoformat()
             await install_log.async_log_install(
                 entity_id,
                 old_version,
@@ -507,8 +516,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
                 trusted_voter_usernames=trusted_voter_usernames,
                 announced_at=announced_at,
                 available_since=available_since,
+                version_available_since=version_available_since,
                 from_version_real=from_version_real,
                 to_version_real=to_version_real,
+                from_version_display=from_version_display,
+                to_version_display=to_version_display,
             )
 
         hass.async_create_task(_async_log_install())

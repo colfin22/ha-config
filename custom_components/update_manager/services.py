@@ -67,12 +67,13 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.translation import async_get_translations
 
+from .addon_upstream_repos import addon_upstream_repo, normalize_addon_version
 from .changelog_trim import trim_changelog_to_version
 from .const import ATTR_TO_VERSION, DOMAIN, SERVICE_CANCEL_SCHEDULED_INSTALL, SERVICE_GET_RELEASE_NOTES
 from .coordinator import home_assistant_component_for_entity
 from .embedded_upstream_release import find_embedded_upstream_release, find_self_reference_repo
 from .github_release_notes import parse_release_url
-from .release_notes_decoration import decorate_release_notes
+from .release_notes_decoration import decorate_release_notes, is_supervisor_no_changelog_placeholder
 from .runtime_data import UpdateManagerData
 from .runtime_data import get_data as _get_data
 from .websocket_api import async_fetch_core_announcement, async_fetch_github_release_notes
@@ -138,32 +139,45 @@ def async_setup_services(hass: HomeAssistant) -> None:
         Neither is guaranteed to actually have anything (confirmed live:
         HACS's own async_release_notes() returns None whenever
         pending_restart is still true, or the installed version isn't in
-        its own published_tags; Home Assistant Supervisor's update entity
-        supports neither at all), so the caller falls back to the
+        its own published_tags), so the caller falls back to the
         GitHub-compiled range whenever this comes back empty either way.
         Found live, 2026-09-27: skipping the RELEASE_NOTES branch entirely
         returned nothing at all for a Supervisor add-on, which (like every
         add-on) never sets release_url either, so the GitHub-only fallback
         had nothing to work with even though the entity's own real release
-        notes were right there."""
+        notes were right there.
+
+        A Supervisor add-on's own update entity does support RELEASE_NOTES
+        (confirmed live against hassio's own update.py, 2026-12-08 --
+        corrects an earlier, 2026-08-01 comment here claiming it supported
+        neither this nor release_summary at all, no longer accurate),
+        taking the RELEASE_NOTES branch below, not the release_summary one
+        -- but its own async_release_notes() can itself return Supervisor's
+        "no changelog" placeholder (is_supervisor_no_changelog_placeholder's
+        own comment) as if it were real content, so that same check applies
+        to both branches here, not just release_summary."""
         state = hass.states.get(entity_id)
         supports_release_notes = bool(state) and bool(
             (state.attributes.get("supported_features") or 0) & UpdateEntityFeature.RELEASE_NOTES
         )
         if not supports_release_notes:
-            return state.attributes.get("release_summary") if state else None
+            release_summary = state.attributes.get("release_summary") if state else None
+            if is_supervisor_no_changelog_placeholder(release_summary):
+                return None
+            return release_summary
         entity = hass.data.get(DATA_COMPONENT)
         entity = entity.get_entity(entity_id) if entity else None
         if entity is None or entity.available is False:
             return None
         try:
-            return await entity.async_release_notes()
+            notes = await entity.async_release_notes()
         # Third-party entity code (whatever integration provides
         # update.<x>) -- never let it crash this service, same "don't let
         # this crash the service" reasoning update-manager-panel.js's own
         # try/except already applies to the exact same call.
         except Exception:  # noqa: BLE001
             return None
+        return None if is_supervisor_no_changelog_placeholder(notes) else notes
 
     async def _async_release_notes_messages(entity_id: str) -> list[dict[str, str]]:
         """Mirrors update-manager-panel.js's own appendReleaseNotesSection
@@ -343,7 +357,27 @@ def async_setup_services(hass: HomeAssistant) -> None:
             # callers) -- an automation gets the identical, already-compiled
             # text a person would see there, not a separately-maintained
             # copy of that logic.
-            result = await async_fetch_github_release_notes(hass, release_url, access_token, from_version, to_version)
+            #
+            # Normalized, not the raw from_version/to_version: for a known
+            # add-on (addon_upstream_repos.py's own table, release_url above
+            # is already that same add-on's corrected tag URL) GitHub's own
+            # fetched releases list is keyed by its real tags, never the
+            # add-on's own Docker-image-tag suffix -- the raw strings would
+            # never match anything in that list at all. A no-op for
+            # anything not in that table (normalize_addon_version returns
+            # None/the string unchanged), so no behavior change elsewhere.
+            # Computed fresh here, not read off cached's own
+            # installed_version_display/latest_version_display: to_version
+            # specifically can be a caller-supplied override (this
+            # function's own ATTR_TO_VERSION handling above), not always
+            # cached["latest_version"], so those cached fields (computed
+            # against the *cached* latest_version) could disagree.
+            known_repo = addon_upstream_repo(hass, entity_id)
+            github_from_version = normalize_addon_version(from_version) if known_repo else from_version
+            github_to_version = normalize_addon_version(to_version) if known_repo else to_version
+            result = await async_fetch_github_release_notes(
+                hass, release_url, access_token, github_from_version, github_to_version
+            )
             owner, repo, notes, corrected_url = (None, None, None, None) if result is None else result
             if not notes:
                 notes = await _async_zigbee_ota_fallback(entity_id, from_version, to_version)

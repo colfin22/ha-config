@@ -41,7 +41,7 @@
       },
       {
         "id": "4dcbaa4eccd541648fcc310578468c68",
-        "url": "/local/cctv-card.js?v=37",
+        "url": "/local/cctv-card.js?v=38",
         "type": "module"
       },
       {
@@ -121,7 +121,7 @@
       },
       {
         "id": "8bd8cd2a604143c694d190bda89856b9",
-        "url": "/local/community/kiosk-mode/kiosk-mode.js?v=497319128-v16.0.0",
+        "url": "/local/community/kiosk-mode/kiosk-mode.js?v=497319128-v16.1.0",
         "type": "module"
       },
       {
@@ -146,7 +146,7 @@
       },
       {
         "id": "942f4af39c464edea229a8883aa76370",
-        "url": "/local/rings-card.js?v=3",
+        "url": "/local/rings-card.js?v=4",
         "type": "module"
       }
     ]

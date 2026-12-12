@@ -7,9 +7,9 @@
       "oaks_sidebar": {
         "admins": [
           "Home",
-          "Household",
-          "Energy",
           "Security",
+          "Energy",
+          "Household",
           "Weather",
           "---",
           "Music Assistant",
@@ -24,9 +24,9 @@
         ],
         "users": [
           "Home",
-          "Household",
-          "Energy",
           "Security",
+          "Energy",
+          "Household",
           "Weather",
           "---",
           "Music Assistant",
@@ -144,8 +144,7 @@
                       "live_provider": "go2rtc",
                       "go2rtc": {
                         "modes": [
-                          "webrtc",
-                          "mse"
+                          "webrtc"
                         ],
                         "stream": "Doorbell_sub",
                         "metadata_fetch_timeout_seconds": 10
