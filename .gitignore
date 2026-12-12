@@ -128,3 +128,8 @@ www/cctv_map_plan.png
 
 # private: photos of the rooms
 /www/rooms.png
+
+# local backups, Solcast data, database check leftovers
+backup-*/
+solcast_solar/
+.integrity_check_copy.db*
