@@ -26,7 +26,7 @@ This repository is the live, version-controlled configuration that runs the hous
 | **HA** | Home Assistant OS — Proxmox VM |
 | **NAS** | TrueNAS SCALE — N100 Mini PC (32GB DDR4, 500GB SSD), MainPool (2× mirror, 4× 8TB, ~10.88 TiB usable) |
 | **Network** | MikroTik router + 6× managed switches/APs; wireless managed via MikroTik CAPsMAN |
-| **VLANs** | Home · IoT · Work · Guest · Mgmt · Stack · VR |
+| **VLANs** | Home · IoT · Work · Guest · Mgmt · Stack |
 | **DNS** | Pi-hole × 2 (Proxmox LXC primary + TrueNAS app replica) |
 | **Cameras** | Frigate NVR — Proxmox LXC, recordings on USB 3.0 RAID 0 enclosure |
 | **Monitoring** | Zabbix — TrueNAS hosted; InfluxDB + Grafana — TrueNAS apps |
@@ -172,16 +172,20 @@ This repository is the live, version-controlled configuration that runs the hous
 
 Complex, multi-input automation runs in **Node-RED** (Proxmox LXC). The full flows and config are open source at [colfin22/node-red-config](https://github.com/colfin22/node-red-config).
 
-- **House Mode** — the single source of truth other flows react to: `input_select.house_mode` (Home / Away / Sleeping) plus overlays for storm (auto from Met Éireann) and maintenance (blocks Away, silences infra alerting, auto-expires 4 h). **Away** = both adults out with no indoor motion remaining, so it never trips with someone still inside (Cian has no phone — the motion sensors cover him). **Sleeping** = 22:00–07:00, TVs and sitting-room lights off and 20 minutes without motion, at least one adult home. **Home** resumes on the first morning activity.
-- **House Alarm** — follows house mode: **Away** arms away, **Sleeping** arms night, **Home** disarms. Guest mode suspends away-arming only (guests indoors would trip it) — night arming still happens, and switching guest mode off re-arms to match immediately. A welcome-home announcement plays on return from Away. Every alarm event across house and shed — armed, disarmed, triggered, cleared, failed-to-arm — is pushed to both phones and announced on the speakers, however it was changed (phone, NFC or automatic).
-- **Alarm NFC Tags** — the front-door tag disarms the house; the back-door tag stands the shed down for up to two hours, re-arming 15 minutes after the door closes (left open at the cap → stays disarmed and sends a push + spoken reminder). At 10pm the shed auto-arms if still disarmed with the door closed.
-- **Heating Control** — sets the local HomeKit thermostat from `input_select.house_mode` + time of day (the Netatmo holds a flat baseline; Node-RED only ever raises above it). **Home** → comfort, warmest 7–10pm. **Sleeping** → cooler overnight, warming from 7am — pulled earlier on cold mornings by a nightly Met Éireann forecast check (below-freezing forecasts also push a heads-up the night before). When the house wakes it asks for half a degree above comfort for the first 15 minutes, so the boiler actually fires instead of waiting out the thermostat's own cycle. **Away** → baseline, dropping further after a full day empty (a toggle disables the deep setback for absences with pets or plants) — but pre-heats toward comfort when someone is driving home (within ~10 km and getting closer; latches once triggered so a GPS wobble can't bounce the setpoint). Boosting — from the dashboard controls or by nudging the thermostat above the schedule — holds that temperature for two hours; turning it down just cancels. Guest mode keeps the Away setback off while visitors stay. The target is re-asserted every 30 minutes and survives reboots.
-- **Camera Concierge** — all Frigate alerting: grouped 3-stage pushes (instant text → snapshot → GIF) to both phones, per zone (Front / Doorbell / Rear) and object type; tapping opens the event clip. Doorbell persons also cast to the kitchen display and Shield TV; couriers, the postman and the bin lorries on bin day get spoken announcements (silenced while Sleeping — pushes unaffected); rear cameras mute while the patio-door switch is on. While Sleeping, a person at the cars strobes the lights and warns over the speakers, up to a set end time (it can also be switched off). All pushes go out at high priority. While Away they move to a ⚠️ “Cameras Away” channel, and person alerts ring once through the alarm stream, even on silent. (Replaced seven former HA notify/alert automations.)
-- **Infra Watchdog** — escalating alerts off Uptime Kuma (service reachability), quiet-hours aware; TTS only when Colm is home. Silenced while maintenance mode is on — still logged, and anything still down when maintenance ends re-alerts on its next reminder cycle.
-- **Infra Health & Alerts** — all homelab health and backup alerting in one flow: server/NAS/app health (CPU, memory, disk, pool, temperature, offline, updates), a daily 07:30 audit that every Proxmox backup ran, config-backup and Restic failure alerts, and Zabbix relays. Notifications go to Colm tagged Health / Backup / Monitoring, with a 22:00–07:00 quiet window flushed at 07:00; silenced (logged only) while maintenance mode is on.
-- **Doorbell** — the camera reports a button press straight to Node-RED, which sends a push and adds it to the Rings page.
-- **HA notifications** — Home Assistant automations send their phone pushes through here, so one settings page decides who gets them and each person’s quiet hours apply.
-- **Assist History** — answers the voice assistant’s questions about camera visits, doorbell presses and doors or windows opening.
+| Flow | What it does |
+|---|---|
+| **House Mode** | Sets Home, Away or Sleeping, plus storm and maintenance. The rest of the house follows it |
+| **House Alarm** | Arms and disarms from House Mode, and announces every alarm change |
+| **Alarm NFC Tags** | Front door tag disarms the house; back door tag stands the shed down for up to 2 hours |
+| **Heating Control** | Heating by House Mode and time of day, with boost and early warm-up |
+| **Camera Concierge** | Camera alerts with picture and clip, delivery announcements and a night-time car deterrent |
+| **Doorbell Webhook** | A button press sends a push and adds the ring to the Rings page |
+| **HA notifications** | Sends Home Assistant’s alerts, following each person’s choices and quiet hours |
+| **Infra Health & Alerts** | Server, storage, disk and backup alerts |
+| **Infra Watchdog** | Escalates when a service stays down |
+| **Paperless** | A push when an emailed document has been filed |
+| **Person Config** | The Household settings page: who gets which alerts, plus heating, alarm and camera settings |
+| **Assist History** | Answers the voice assistant on camera visits, doorbell presses and doors opening |
 
 ![The House Alarm flow in Node-RED](docs/node-red-house-alarm.png)
 
