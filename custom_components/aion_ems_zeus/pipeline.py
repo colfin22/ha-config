@@ -1424,7 +1424,7 @@ class DataBus:
 class DataLake:
     """Compact minute-level historical energy snapshot store."""
 
-    MAX_SNAPSHOTS = 60 * 24 * 31
+    MAX_SNAPSHOTS = 4 * 24 * 31  # local patch 13-12-2026: 31 days at one capture per 15 min
 
     def __init__(self, hass, event_bus, data_bus) -> None:
         self.hass = hass
