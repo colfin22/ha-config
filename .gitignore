@@ -77,7 +77,6 @@ git_status.txt
 !.storage/counter
 !.storage/timer
 !.storage/schedule
-!.storage/tag
 !.storage/energy
 !.storage/homeassistant.exposed_entities
 
