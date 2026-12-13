@@ -2,7 +2,7 @@
 
 # 🏠 Colm's Home Assistant Config
 
-[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2026.10.4-41BDF5?logo=homeassistant&logoColor=white)](https://www.home-assistant.io/)
+[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2026.12.2-41BDF5?logo=homeassistant&logoColor=white)](https://www.home-assistant.io/)
 [![Automations](https://img.shields.io/badge/Automations-74-success?logo=homeassistant&logoColor=white)](automations.yaml)
 [![License](https://img.shields.io/badge/Repo-Public-brightgreen)](https://github.com/colfin22/ha-config)
 
@@ -22,15 +22,15 @@ This repository is the live, version-controlled configuration that runs the hous
 
 | Component | Detail |
 |---|---|
-| **PVE** | Proxmox VE — 2× Beelink S12 Mini PC (Intel N100, 16GB DDR4, 500GB SSD) |
+| **PVE** | Proxmox VE — 3 nodes: 2× Beelink S12 Mini PC (Intel N100, 16GB DDR4, 500GB SSD) + 1× Intel Core i7 (16GB) |
 | **HA** | Home Assistant OS — Proxmox VM |
 | **NAS** | TrueNAS SCALE — N100 Mini PC (32GB DDR4, 500GB SSD), MainPool (2× mirror, 4× 8TB, ~10.88 TiB usable) |
 | **Network** | MikroTik router + 6× managed switches/APs; wireless managed via MikroTik CAPsMAN |
-| **VLANs** | Home · IoT · Work · Guest · Mgmt · Stack |
+| **VLANs** | Home · IoT · Work · Guest · Mgmt · Stack · VR |
 | **DNS** | Pi-hole × 2 (Proxmox LXC primary + TrueNAS app replica) |
 | **Cameras** | Frigate NVR — Proxmox LXC, recordings on USB 3.0 RAID 0 enclosure |
 | **Monitoring** | Zabbix — TrueNAS hosted; InfluxDB + Grafana — TrueNAS apps |
-| **Prox3 (Daire)** | Intel NUC (i3-7100U, 4GB RAM, 256GB SSD) running encrypted Proxmox — connected via WireGuard |
+| **Remote (Daire)** | Intel NUC (i3-7100U, 4GB RAM, 256GB SSD) running encrypted Proxmox — connected via WireGuard |
 
 ---
 
@@ -44,17 +44,17 @@ This repository is the live, version-controlled configuration that runs the hous
 | [Music Assistant](https://music-assistant.io/) | Multi-room audio — TuneIn (radio), Subsonic/Navidrome (local music), gPodder (podcasts) |
 | [Frigate](https://frigate.video/) | Local AI camera NVR — person/cat/fox/vehicle detection |
 | [go2rtc](https://github.com/AlexxIT/go2rtc) | Low-latency camera stream server (built into Frigate) |
-| [Reolink](https://reolink.com/) | Doorbell camera — doorbell press events only; recording and detections handled by Frigate |
+| [Reolink](https://reolink.com/) | Doorbell camera — button presses go to Node-RED; recording and detections by Frigate |
 | [Immich](https://immich.app/) | Self-hosted photo library — Proxmox LXC, data in TrueNAS dataset |
-| [LLM Vision](https://github.com/valentinfrlch/ha-llmvision) | AI camera analysis via Google Gemini |
+| [LLM Vision](https://github.com/valentinfrlch/ha-llmvision) | AI camera analysis via OpenRouter |
 
 ### Network & Infrastructure
 | Integration | Purpose |
 |---|---|
 | [MikroTik Router](https://github.com/tomaae/homeassistant-mikrotik_router) | Router stats, interface monitoring |
-| [Proxmox VE](https://github.com/doudz/homeassistant-proxmoxve) | VM/LXC status monitoring |
+| [Proxmox VE](https://github.com/dougiteixeira/proxmoxve) | VM/LXC status monitoring |
 | [TrueNAS](https://github.com/tomaae/homeassistant-truenas) | Pool health, disk temps, dataset usage |
-| [Pi-hole](https://pi-hole.net) | DNS query stats for two instances |
+| [Pi-hole](https://pi-hole.net) | DNS query stats |
 | [MQTT](https://mqtt.org) | Message broker — Proxmox LXC, underpins Z2M, Frigate and Alarmo |
 | [Nextcloud](https://nextcloud.com/) | Self-hosted cloud — Proxmox VM, data in TrueNAS dataset |
 | [Collabora Online](https://www.collaboraoffice.com/) | Self-hosted office suite — Ubuntu Docker, WOPI integration with Nextcloud for in-browser document editing |
@@ -68,7 +68,10 @@ This repository is the live, version-controlled configuration that runs the hous
 | [myenergi](https://myenergi.com/) | Eddi hot water diverter — solar sent to the immersion, the only source for this |
 | [Netatmo](https://www.netatmo.com/) Smart Thermostat | Controlled locally over HomeKit; heating logic runs in Node-RED (see below) |
 | [Met Éireann](https://www.met.ie/) | Weather warnings — custom REST sensor polling the Met Éireann open data API; automation fires immediately on new alerts |
-| [Forecast.Solar](https://forecast.solar/) | Solar production forecast |
+| [Solcast](https://github.com/BJReplay/ha-solcast-solar) | Solar production forecast |
+| [Helios Forecast](https://github.com/ReikanYsora/Helios-Forecast) | Second, self-learning solar forecast |
+| [AION EMS Zeus](https://github.com/showupch/AION-EMS-Zeus) | Energy management and analysis |
+| [SolarCost](https://github.com/jouwdan/SolarCost) | Electricity bill estimates from solar, use, import and export |
 | [Electricity Maps](https://www.electricitymaps.com/) | Grid CO2 intensity |
 | [ESBN HDF download](https://github.com/colfin22/esbn-hdf-download) | Official smart meter readings (HDF export), fetched nightly outside HA, two days in arrears; feeds history and tariffs |
 
@@ -82,7 +85,7 @@ This repository is the live, version-controlled configuration that runs the hous
 | Logitech Harmony | 2 hubs — IoT VLAN |
 | [Navidrome](https://navidrome.org/) | Self-hosted music streaming — Proxmox LXC, data in TrueNAS dataset |
 | [Calibre-Web](https://github.com/janeczku/calibre-web) | Self-hosted ebook library — Proxmox LXC, data in TrueNAS dataset |
-| [Paperless-ngx](https://docs.paperless-ngx.com/) | Document management — Ubuntu Docker, data in TrueNAS dataset |
+| [Paperless-ngx](https://docs.paperless-ngx.com/) | Document management — TrueNAS app, data in TrueNAS dataset |
 | [Wallabag](https://wallabag.org/) | Read-it-later — Ubuntu Docker, data in TrueNAS dataset |
 | [AirTrail](https://airtrail.johan.ohly.dk) | Flight and travel history tracking — Ubuntu Docker |
 | [Linkwarden](https://linkwarden.app/) | Bookmark manager — Ubuntu Docker |
@@ -110,6 +113,7 @@ This repository is the live, version-controlled configuration that runs the hous
 - **Cat alarm** — protects Cian's cockatiel when cage is outside; NFC-toggled, Frigate cat detection → TTS alert; enabling it turns the kitchen TV lightstrip green (restored when disabled)
 - **Morning security report** — summary of overnight person detections delivered at 07:00; also notes any cats, foxes, dogs or birds spotted overnight
 - **Patio door** — NFC-toggled gate suppresses Frigate rear door & shed alerts when patio door is open; auto-disarms on door close
+- **Doorbell quick replies** — pre-recorded messages played through the doorbell speaker, with a history of rings on the Rings page
 
 ### 🌤️ Weather
 - **Morning forecast** — daily weather summary pushed to all phones at 08:30 with emoji-coded conditions; if Colm or Olivia is more than 100km from home a second block is added for their away location
@@ -121,12 +125,13 @@ This repository is the live, version-controlled configuration that runs the hous
 - **Parcel delivery** — Smart Parcel Box sensor triggers a mobile notification + TTS announcement on delivery
 - **Low battery** — monitors all Zigbee devices, notifies when battery low
 - **Weather warning** — Met Éireann official warnings → immediate mobile alert
+- **Car costs** — renewal reminders 30 days and 7 days ahead
+- **School calendar** — a push when the school changes its calendar
 - **Bins out** — the night before a Panda Waste collection: a **19:00** reminder of which bin types are due, then at **22:00** a check of Frigate's `waste_bin` object on the Front Van camera — if no bin is detected at the kerb, it announces a **TTS** reminder on the speakers and sends a **second phone alert** with a camera snapshot
 - **Appliance notifications** — washing machine, dishwasher and tumble dryer; notifies on cycle start and finish with energy cost; TTS announcement on completion; 22:00–07:00 quiet window
-- **Printer auto power cycle** — checks every 15 minutes (07:00–21:00) and power-cycles the Brother printer socket if it goes offline
 
 ### 🎉 Fun
-- **Hello Olivia** — Frigate face-recognises Olivia at the doorbell on weekdays 1–2pm → LLM Vision (Gemini) writes a short, witty compliment about how she looks that day from the doorbell snapshot, spoken on the kitchen + sitting-room speakers after a short delay (volume boosted then restored, falls back to a generic greeting if vision fails)
+- **Hello Olivia** — Frigate face-recognises Olivia at the doorbell on weekdays 1–2pm → LLM Vision (Claude) writes a short, witty compliment about how she looks that day from the doorbell snapshot, spoken on the kitchen + sitting-room speakers after a short delay (volume boosted then restored, falls back to a generic greeting if vision fails)
 - **Colm's Grand Return** — Frigate face recognition detects Colm at the doorbell after 3+ days away; plays a trumpet fanfare and announces his return on all speakers
 
 ### 🎵 Audio
@@ -154,7 +159,7 @@ This repository is the live, version-controlled configuration that runs the hous
 
 ### 🏠 Infrastructure Monitoring
 - **Infrastructure health & backup alerts** — migrated to Node-RED for more complex workflows; see the **Infra Health & Alerts** flow below.
-- **Zigbee2MQTT watchdog** — auto-restart with 2 attempts, notifies on outcome
+- **Zigbee2MQTT alert** — if the bridge is down for 2 minutes a push goes out (held until morning overnight); the restart is manual
 - **Update Tuesday** — generates the monthly homelab update report on the Monday before the 2nd Tuesday; notifies Colm with a link at 19:00
 - **Update alerts** — Update Manager stages updates and decides when each one is safe to install; Colm gets a push when one is scheduled, installed or fails
 - **Maintenance mode** — a toggle on the infrastructure dashboard opens a maintenance window that silences infrastructure alerts during planned work, and mirrors itself into matching Zabbix and Uptime Kuma maintenance windows (auto-expiring after 12 hours) so no monitoring layer raises planned-work noise
@@ -171,9 +176,12 @@ Complex, multi-input automation runs in **Node-RED** (Proxmox LXC). The full flo
 - **House Alarm** — follows house mode: **Away** arms away, **Sleeping** arms night, **Home** disarms. Guest mode suspends away-arming only (guests indoors would trip it) — night arming still happens, and switching guest mode off re-arms to match immediately. A welcome-home announcement plays on return from Away. Every alarm event across house and shed — armed, disarmed, triggered, cleared, failed-to-arm — is pushed to both phones and announced on the speakers, however it was changed (phone, NFC or automatic).
 - **Alarm NFC Tags** — the front-door tag disarms the house; the back-door tag stands the shed down for up to two hours, re-arming 15 minutes after the door closes (left open at the cap → stays disarmed and sends a push + spoken reminder). At 10pm the shed auto-arms if still disarmed with the door closed.
 - **Heating Control** — sets the local HomeKit thermostat from `input_select.house_mode` + time of day (the Netatmo holds a flat baseline; Node-RED only ever raises above it). **Home** → comfort, warmest 7–10pm. **Sleeping** → cooler overnight, warming from 7am — pulled earlier on cold mornings by a nightly Met Éireann forecast check (below-freezing forecasts also push a heads-up the night before). When the house wakes it asks for half a degree above comfort for the first 15 minutes, so the boiler actually fires instead of waiting out the thermostat's own cycle. **Away** → baseline, dropping further after a full day empty (a toggle disables the deep setback for absences with pets or plants) — but pre-heats toward comfort when someone is driving home (within ~10 km and getting closer; latches once triggered so a GPS wobble can't bounce the setpoint). Boosting — from the dashboard controls or by nudging the thermostat above the schedule — holds that temperature for two hours; turning it down just cancels. Guest mode keeps the Away setback off while visitors stay. The target is re-asserted every 30 minutes and survives reboots.
-- **Camera Concierge** — all Frigate alerting: grouped 3-stage pushes (instant text → snapshot → GIF) to both phones, per zone (Front / Doorbell / Rear) and object type; tapping opens the event clip. Doorbell persons also cast to the kitchen display and Shield TV; couriers, the postman and the bin lorries on bin day get spoken announcements (silenced while Sleeping — pushes unaffected); rear cameras mute while the patio-door switch is on. While Sleeping, a person at the cars strobes the lights and warns over the speakers. All pushes go out at high priority. While Away they move to a ⚠️ “Cameras Away” channel, and person alerts ring once through the alarm stream, even on silent. (Replaced seven former HA notify/alert automations.)
+- **Camera Concierge** — all Frigate alerting: grouped 3-stage pushes (instant text → snapshot → GIF) to both phones, per zone (Front / Doorbell / Rear) and object type; tapping opens the event clip. Doorbell persons also cast to the kitchen display and Shield TV; couriers, the postman and the bin lorries on bin day get spoken announcements (silenced while Sleeping — pushes unaffected); rear cameras mute while the patio-door switch is on. While Sleeping, a person at the cars strobes the lights and warns over the speakers, up to a set end time (it can also be switched off). All pushes go out at high priority. While Away they move to a ⚠️ “Cameras Away” channel, and person alerts ring once through the alarm stream, even on silent. (Replaced seven former HA notify/alert automations.)
 - **Infra Watchdog** — escalating alerts off Uptime Kuma (service reachability), quiet-hours aware; TTS only when Colm is home. Silenced while maintenance mode is on — still logged, and anything still down when maintenance ends re-alerts on its next reminder cycle.
 - **Infra Health & Alerts** — all homelab health and backup alerting in one flow: server/NAS/app health (CPU, memory, disk, pool, temperature, offline, updates), a daily 07:30 audit that every Proxmox backup ran, config-backup and Restic failure alerts, and Zabbix relays. Notifications go to Colm tagged Health / Backup / Monitoring, with a 22:00–07:00 quiet window flushed at 07:00; silenced (logged only) while maintenance mode is on.
+- **Doorbell** — the camera reports a button press straight to Node-RED, which sends a push and adds it to the Rings page.
+- **HA notifications** — Home Assistant automations send their phone pushes through here, so one settings page decides who gets them and each person’s quiet hours apply.
+- **Assist History** — answers the voice assistant’s questions about camera visits, doorbell presses and doors or windows opening.
 
 ![The House Alarm flow in Node-RED](docs/node-red-house-alarm.png)
 
@@ -196,19 +204,16 @@ The wider fleet — the Proxmox nodes, every LXC and VM, and the MikroTik estate
 
 ## 📊 Dashboards
 
-| Tab | Contents |
+| Dashboard | Tabs |
 |---|---|
-| **Home** | Room summary, security status, motion, presence |
-| **Climate** | Heating, Netatmo thermostat, temperature sensors |
-| **Weather** | Met Éireann warnings, forecast, outdoor conditions |
-| **Security** | Alarm panel, camera feeds, activity logbook |
-| **Solar** | Solar production, import/export, Eddi diverter, top 5 solar days & top 5 export days |
-| **Floorplan** | SVG-based downstairs + upstairs with live entity overlays |
-| **Appliances** | Washing machine, dishwasher and other appliance monitoring |
-| **Map** | Device tracker map — household presence |
-| **Network** | Embedded **infrastructure** status page — hosts, storage, network and app health at a glance |
+| **Home** | Room summary and weather, with calendar and doorbell pop-up views |
+| **Household** | Rooms, calendar, to-do, map, kitchen, sitting room and a page per bedroom/office |
+| **Energy** | Heating, energy, appliances and cars |
+| **Security** | CCTV, alarm, doorbell and ring history |
+| **Infrastructure** | Hosts, storage, network and app health at a glance |
+| **Night sky** | What is in the sky above the house |
 
-![The Network tab — a self-hosted homelab infrastructure dashboard: hosts, storage, network and app health at a glance, with 24-hour CPU/RAM trends, a service-status matrix and pending updates](docs/network-tab-dashboard-2.png)
+![The Infrastructure dashboard: hosts, storage, network and app health at a glance, with 24-hour CPU/RAM trends, a service-status matrix and pending updates](docs/network-tab-dashboard-2.png)
 
 A separate **"How it Works"** sidebar dashboard (visible to all users) holds a full, plain-language household guide &mdash; house modes, guests, heating, lights, alarm, cameras, announcements and playing music &mdash; served from `www/how-the-house-works.html`. It's the family reference: kept up to date as the setup evolves, so whenever a setting is adjusted or a new feature is added, everyone can simply be pointed to the guide to see how it works.
 
@@ -261,7 +266,7 @@ Home Assistant keeps its own hourly statistics indefinitely, separately from Inf
 | Cian | `notify.mobile_app_pixel_7a` | Selected |
 | Daire (visitor) | `notify.mobile_app_pixel_9a` | Only when at the house |
 
-All alert automations respect a **22:00–07:00 quiet window** — overnight events are held and delivered with the original trigger time in the title.
+Who gets which alert is set per person on a settings page, each with their own quiet hours. Most alerts wait out the night (**22:00–07:00**) and arrive with the original time in the title; camera alerts come through at any hour.
 
 ---
 
@@ -279,9 +284,9 @@ All alert automations respect a **22:00–07:00 quiet window** — overnight eve
 | Ubuntu Docker | Git — all `docker-compose.yml` and env files, systemd timer daily 02:00 | `colfin22/ubuntu-docker-config` |
 | InfluxDB + Grafana | Git — dashboards + provisioning config | `colfin22/influxdb-grafana-config` |
 | Node-RED | Git — flows, settings, palette + docker-compose; systemd timer daily 02:30 | [`colfin22/node-red-config`](https://github.com/colfin22/node-red-config) |
-| Proxmox VMs & LXCs | Proxmox Backup Server (PBS) — nightly snapshot sync to remote PBS at Prox3 (Daire) | — |
-| TrueNAS Datasets | restic — 6 datasets (photos, nextcloud, paperless, influxdb, zabbix, claude-memory) → Prox3 (Daire) daily via sftp; failure alerts via Node-RED | — |
-| Claude Memory | rsync every 6h → TrueNAS encrypted dataset (AES-256-GCM) → Prox3 (Daire) daily | — |
+| Proxmox VMs & LXCs | Proxmox Backup Server (PBS) — nightly snapshot sync to remote PBS at Daire’s | — |
+| TrueNAS Datasets | restic — 6 datasets (photos, nextcloud, paperless, influxdb, zabbix, claude-memory) → Daire’s daily via sftp; failure alerts via Node-RED | — |
+| Claude Memory | rsync every 6h → TrueNAS encrypted dataset (AES-256-GCM) → Daire’s daily | — |
 
 This repo (`ha-config`) and the [Node-RED flows repo](https://github.com/colfin22/node-red-config) are **public**. All other config repos (MikroTik, TrueNAS, Frigate, Immich, InfluxDB+Grafana, Ubuntu Docker, Ansible) are **private**. HA backup includes: dashboards, helpers, Alarmo, zones, persons, tags, energy config, areas.
 
@@ -289,21 +294,32 @@ This repo (`ha-config`) and the [Node-RED flows repo](https://github.com/colfin2
 
 ## 🧩 Custom Components (via HACS)
 
+- [AION EMS Zeus](https://github.com/showupch/AION-EMS-Zeus) — energy management
+- [airtrail](https://github.com/owenvoke/hass-airtrail) — flight history
 - [alarmo](https://github.com/nielsfaber/alarmo) — alarm management
-- [area_occupancy](https://github.com/constructiverobotics/ha-area-occupancy) — area occupancy detection
+- [audiomuse](https://github.com/colfin22/ha-audiomuse) — playlists from AudioMuse-AI
 - [browser_mod](https://github.com/thomasloven/hass-browser_mod) — browser control
+- [dash_cast](https://github.com/AlexxIT/DashCast) — show dashboards on Cast screens
+- [dawarich](https://github.com/AlbinLind/dawarich-home-assistant) — location history
+- [flightradar24](https://github.com/AlexandrErohin/home-assistant-flightradar24) — flights overhead
 - [frigate](https://github.com/blakeblackshear/frigate-hass-integration) — camera NVR
+- [ha_mcp_tools](https://github.com/homeassistant-ai/ha-mcp) — lets an AI assistant manage Home Assistant
+- [helios_forecast](https://github.com/ReikanYsora/Helios-Forecast) — solar forecast
 - [immich](https://github.com/outadoc/immich-home-assistant) — photo library
 - [LLM Vision](https://github.com/valentinfrlch/ha-llmvision) — AI camera analysis
 - [mikrotik_router](https://github.com/tomaae/homeassistant-mikrotik_router) — network monitoring
 - [Music Assistant](https://music-assistant.io/) — multi-room audio engine (integration + Jukebox addon)
 - [myenergi](https://github.com/CJNE/ha-myenergi) — hot water diverter (Eddi)
-- [proxmoxve](https://github.com/doudz/homeassistant-proxmoxve) — hypervisor monitoring
+- [proxmoxve](https://github.com/dougiteixeira/proxmoxve) — hypervisor monitoring
+- [solarcost](https://github.com/jouwdan/SolarCost) — electricity bill estimates
 - [solax_modbus](https://github.com/wills106/homeassistant-solax-modbus) — solar inverter over local Modbus (battery, strings, grid)
+- [solcast_solar](https://github.com/BJReplay/ha-solcast-solar) — solar forecast
+- [stremio](https://github.com/AboveColin/stremio-ha) — streaming media
 - [truenas](https://github.com/tomaae/homeassistant-truenas) — NAS monitoring
 - [update_manager](https://github.com/HA-Update-Manager/ha-update-manager) — staged updates with community verdicts
-- [waste_collection_schedule](https://github.com/mampfes/hacs_waste_collection_schedule) — bin collection
 - [vserver_ssh_stats](https://github.com/404GamerNotFound/vserver-ssh-stats) — SSH-based stats collection from VPS/remote servers
+- [waste_collection_schedule](https://github.com/mampfes/hacs_waste_collection_schedule) — bin collection
+- [watchman](https://github.com/dummylabs/thewatchman) — finds missing entities and actions
 - [webrtc](https://github.com/AlexxIT/WebRTC) — low-latency camera streams
 
 ---
