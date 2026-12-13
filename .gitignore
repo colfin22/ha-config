@@ -133,3 +133,6 @@ www/cctv_map_plan.png
 backup-*/
 solcast_solar/
 .integrity_check_copy.db*
+
+# generated hourly by the proxmox1 weather-history job
+/www/weather_history/
