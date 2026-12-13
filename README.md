@@ -213,11 +213,11 @@ The wider fleet — the Proxmox nodes, every LXC and VM, and the MikroTik estate
 | **Infrastructure** | Hosts, storage, network and app health at a glance |
 | **Night sky** | What is in the sky above the house |
 
-![The Infrastructure dashboard: hosts, storage, network and app health at a glance, with 24-hour CPU/RAM trends, a service-status matrix and pending updates](docs/network-tab-dashboard-2.png)
+![The Infrastructure dashboard: hosts, storage, network and app health at a glance, with 24-hour CPU/RAM trends, a service-status matrix and pending updates](docs/infrastructure-dashboard.png)
 
 A separate **"How it Works"** sidebar dashboard (visible to all users) holds a full, plain-language household guide &mdash; house modes, guests, heating, lights, alarm, cameras, announcements and playing music &mdash; served from `www/how-the-house-works.html`. It's the family reference: kept up to date as the setup evolves, so whenever a setting is adjusted or a new feature is added, everyone can simply be pointed to the guide to see how it works.
 
-![The "How it Works" guide — the section index and a few example sections (House Mode, dimmer switches, the alarm), all written in plain language](docs/how-it-works-quad.png)
+![The "How it Works" guide — the section index and a few example sections (House Mode, dimmer switches, the alarm), all written in plain language](docs/how-it-works-quad-2.png)
 
 ---
 
